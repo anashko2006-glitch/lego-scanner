@@ -142,6 +142,20 @@
       background: #30d158;
       color: #000;
     }
+    #soundBtn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 5;
+      flex: none;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.55);
+      color: #fff;
+      font-size: 19px;
+    }
     #autoBtn.waiting {
       background: #ffd60a;
       color: #000;
@@ -152,6 +166,7 @@
 
   <div class="camera-box">
     <span class="badge" id="modeBadge">Гибридный режим склада</span>
+    <button id="soundBtn" title="Звук">🔊</button>
     <video id="video" autoplay playsinline muted></video>
     <div class="reticle" id="reticle"></div>
     <div class="hybrid-progress-wrap" id="progressWrap">
@@ -177,6 +192,63 @@
     const EDGE_FUNCTION_URL = "https://zpjmccnrfarkmmzvzbfj.supabase.co/functions/v1/telegram-bot";
     const IS_CLIENT_MODE = new URLSearchParams(window.location.search).get("mode") === "client";
     const HYBRID_DELAY_MS = 3500; // Задержка 3,5 секунды в гибридном режиме
+
+    // ===== 🔊 Звуковое сопровождение (синтез в браузере, без файлов) =====
+    let soundOn = true;
+    try { soundOn = localStorage.getItem("scanner_sound") !== "off"; } catch (e) {}
+    let audioCtx = null;
+
+    function getAudio() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        audioCtx = new AC();
+      }
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      return audioCtx;
+    }
+    // iPhone и Android разрешают звук только после первого касания — «будим» звук на любом нажатии
+    ["touchstart", "pointerdown", "click"].forEach(ev =>
+      document.addEventListener(ev, () => { if (soundOn) getAudio(); }, { passive: true })
+    );
+
+    // Одна нота: частота, начало (сек от сейчас), длительность, форма волны, громкость
+    function tone(freq, start, dur, type = "sine", vol = 0.25) {
+      const ctx = getAudio();
+      if (!ctx) return;
+      const t0 = ctx.currentTime + start;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    }
+
+    const SOUNDS = {
+      shutter: () => tone(1800, 0, 0.04, "square", 0.06),                        // щелчок: кадр отправлен
+      added:   () => { tone(1046, 0, 0.12); tone(1568, 0.09, 0.22); },          // «дзынь»: +1 на склад
+      created: () => { tone(784, 0, 0.12); tone(1046, 0.1, 0.12); tone(1568, 0.2, 0.3); }, // новая строка
+      choose:  () => { tone(660, 0, 0.14, "triangle", 0.3); tone(880, 0.16, 0.2, "triangle", 0.3); }, // нужен выбор
+      notFound:() => { tone(880, 0, 0.14, "triangle", 0.3); tone(660, 0.16, 0.22, "triangle", 0.3); }, // нет на складе
+      info:    () => tone(988, 0, 0.15, "sine", 0.2),                             // клиентский режим: нашёл
+      undo:    () => { tone(660, 0, 0.12, "sine", 0.25); tone(440, 0.1, 0.22, "sine", 0.25); },  // отмена −1
+      error:   () => { tone(196, 0, 0.18, "sawtooth", 0.12); tone(156, 0.2, 0.25, "sawtooth", 0.12); } // не распознал / ошибка
+    };
+
+    function playSound(name) {
+      if (!soundOn || !SOUNDS[name]) return;
+      try { SOUNDS[name](); } catch (e) { console.warn("sound", e); }
+    }
+
+    function updateSoundBtn() {
+      const b = document.getElementById("soundBtn");
+      if (b) b.textContent = soundOn ? "🔊" : "🔇";
+    }
 
     const modeBadge = document.getElementById("modeBadge");
     if (IS_CLIENT_MODE && modeBadge) {
@@ -535,6 +607,7 @@
 
       clearHybridTimers();
       isScanning = true;
+      playSound("shutter");
       scanBtn.disabled = true;
       scanBtn.textContent = "⏳ Распознаю...";
 
@@ -559,6 +632,7 @@
         }
         needChoicePause = renderScanResponse(data, currentSig);
       } catch (err) {
+        playSound("error");
         resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${err.message}</div>`;
         requireSceneChange = false;
       } finally {
@@ -649,6 +723,13 @@
     // Возвращает true, если автосканирование нужно поставить на паузу (ждём выбора)
     function renderScanResponse(data, currentSig) {
       let pause = false;
+
+      // 🔊 Звук по результату
+      if (!data.success) playSound("error");
+      else if (data.mode === "added") playSound("added");
+      else if (data.mode === "not_found") playSound("notFound");
+      else if (data.mode === "choose" || data.mode === "pick_candidate") playSound("choose");
+      else if (data.mode === "client_info") playSound("info");
 
       if (data.success && data.mode === "pick_candidate") {
         pause = true;
@@ -808,10 +889,12 @@
         });
         const data = await res.json();
         if (data.success) {
+          playSound("added");
           renderAddedCard(data);
           requireSceneChange = true;
           resumeAutoIfNeeded();
         } else {
+          playSound("error");
           resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${data.error}</div>`;
         }
       } catch (err) {
@@ -838,10 +921,12 @@
         });
         const data = await res.json();
         if (data.success) {
+          playSound("created");
           renderAddedCard(data);
           requireSceneChange = true;
           resumeAutoIfNeeded();
         } else {
+          playSound("error");
           resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${data.error || "Ошибка создания"}</div>`;
         }
       } catch (err) {
@@ -871,6 +956,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "live_scan_undo", row_num: rowNum })
         });
+        playSound("undo");
         if (hasAlternatives) {
           showAlternatives("↩️ Отменено (-1 шт.)", "Может, это одна из этих деталей?");
         } else {
@@ -904,6 +990,16 @@
       if (document.hidden && (isHybridActive || wasAutoPaused)) {
         stopHybridMode();
       }
+    });
+
+    // 🔊 Включение/выключение звука (запоминается на устройстве)
+    const soundBtn = document.getElementById("soundBtn");
+    updateSoundBtn();
+    soundBtn.addEventListener("click", () => {
+      soundOn = !soundOn;
+      try { localStorage.setItem("scanner_sound", soundOn ? "on" : "off"); } catch (e) {}
+      updateSoundBtn();
+      if (soundOn) playSound("added"); // короткая проба звука
     });
 
     startCamera();
