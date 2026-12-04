@@ -193,9 +193,11 @@
     const IS_CLIENT_MODE = new URLSearchParams(window.location.search).get("mode") === "client";
     // Гибрид без таймера: следующий снимок — как только в прицеле сменилась деталь (или сдвинули камеру)
     // и картинка успокоилась. Пороги — средняя разница яркости 32×32 слепков (0..255).
-    const SCENE_CHANGE_DIFF = 14;   // насколько кадр должен отличаться от прошлого снимка, чтобы считать «деталь сменили»
-    const STILL_DIFF = 8;           // ниже — кадр считается неподвижным
-    const STILL_CHECKS = 2;         // сколько неподвижных замеров подряд (по 250 мс) перед снимком
+    // Чувствительность. Больше SCENE_CHANGE_DIFF / SAME_SCENE_DIFF и STILL_CHECKS — сканер спокойнее.
+    const SCENE_CHANGE_DIFF = 20;   // насколько кадр должен отличаться от прошлого снимка, чтобы начать «фиксировать»
+    const SAME_SCENE_DIFF = 16;     // если после успокоения кадр отличается от прошлого снимка меньше — это та же деталь (стол дёрнулся), не снимаем
+    const STILL_DIFF = 6;           // ниже — кадр считается неподвижным
+    const STILL_CHECKS = 4;         // сколько неподвижных замеров подряд (по 250 мс ≈ 1 с) перед снимком
     const EMPTY_SCENE_DIFF = 10;    // кадр почти как «пустой стол» — не распознаём
 
     // ===== 🔊 Звуковое сопровождение (синтез в браузере, без файлов) =====
@@ -465,7 +467,15 @@
         stableChecks++;
         if (stableChecks < STILL_CHECKS) return;
 
-        // 3. В прицеле пустой стол (деталь убрали, новую ещё не положили) — не тратим распознавание
+        // 3. Кадр успокоился и почти такой же, как при прошлом снимке — это была встряска (стол дёрнулся, тень), а не новая деталь
+        if (computeFrameDiff(lastFrameSignature, currentSig) < SAME_SCENE_DIFF) {
+          sceneChanged = false;
+          stableChecks = 0;
+          autoBtn.textContent = "👀 Жду смену детали";
+          return;
+        }
+
+        // 4. В прицеле пустой стол (деталь убрали, новую ещё не положили) — не тратим распознавание
         if (emptySceneSignature && computeFrameDiff(emptySceneSignature, currentSig) < EMPTY_SCENE_DIFF) {
           lastFrameSignature = currentSig;
           sceneChanged = false;
