@@ -559,9 +559,12 @@
           const stockColor = inStock ? "#30d158" : "#ff453a";
           const stockLabel = inStock ? `${it.stock} шт.` : "0 шт.";
           const commentBadge = it.comment ? ` • 💬 ${it.comment}` : "";
+          // Если позиции разных цветов (пары серых/коричневых) — подписываем цвет
+          const colorsDiffer = new Set(items.map(x => x.color)).size > 1;
+          const colorBadge = colorsDiffer && it.color ? `<span style="color:#fff; font-weight:700;">🎨 ${it.color} • </span>` : "";
           return `
             <div style="background: #3a3a3c; padding: 8px 10px; border-radius: 8px; margin-top: 6px; font-size: 13px;">
-              <span style="font-weight: 800; color: #ffd60a;">💰 ${it.price} ₽</span>
+              ${colorBadge}<span style="font-weight: 800; color: #ffd60a;">💰 ${it.price} ₽</span>
               <span style="color: ${stockColor}; font-weight: 700;"> • 📦 ${stockLabel}</span>
               <span style="color: #d1d1d6; font-size: 12px;">${commentBadge}</span>
             </div>
