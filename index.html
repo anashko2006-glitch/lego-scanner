@@ -948,11 +948,7 @@
       btn.textContent = "⏳ Отменяю...";
       requireSceneChange = true;
       const hasAlternatives = lastAlternatives.length > 0;
-      if (hasAlternatives) {
-        pauseAutoForChoice(); // ждём, пока выберете другой вариант или пропустите
-      } else if (isHybridActive) {
-        scheduleNextHybridCycle();
-      }
+      pauseAutoForChoice(); // ждём: другой вариант, номер вручную или «Пропустить»
       try {
         await fetch(EDGE_FUNCTION_URL, {
           method: "POST",
@@ -960,11 +956,7 @@
           body: JSON.stringify({ action: "live_scan_undo", row_num: rowNum })
         });
         playSound("undo");
-        if (hasAlternatives) {
-          showAlternatives("↩️ Отменено (-1 шт.)", "Может, это одна из этих деталей?");
-        } else {
-          resultCard.innerHTML = `<div class="status-text" style="color:#ff9f0a;">↩️ Добавление отменено (-1 шт.).</div>`;
-        }
+        showAlternatives("↩️ Отменено (-1 шт.)", hasAlternatives ? "Может, это одна из этих деталей?" : "Других вариантов нет — пропустите деталь или распознайте её по фото в боте.");
       } catch (err) {
         btn.textContent = "❌ Ошибка отмены";
       }
