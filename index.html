@@ -279,6 +279,12 @@
     const progressWrap = document.getElementById("progressWrap");
     const progressBar = document.getElementById("progressBar");
 
+    // Данные из базы вставляем в страницу только как текст
+    function esc(t) {
+      return String(t === null || t === undefined ? "" : t)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
     let isScanning = false;
     let isHybridActive = false;
     let wasAutoPaused = false;
@@ -312,7 +318,7 @@
           video.srcObject = fallbackStream;
           await video.play();
         } catch (e) {
-          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка доступа к камере: ${e.message}</div>`;
+          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка доступа к камере: ${esc(e.message)}</div>`;
         }
       }
     }
@@ -386,6 +392,16 @@
     }
 
     let userId = resolveUserId();
+
+    // 🔐 Подпись доступа к складу: бот кладёт её в ссылку кнопки «📷 Сканер склада»
+    function resolveSig() {
+      const fromUrl = new URLSearchParams(window.location.search).get("sig");
+      try {
+        if (fromUrl) { localStorage.setItem("lego_scanner_sig", fromUrl); return fromUrl; }
+        return localStorage.getItem("lego_scanner_sig") || "";
+      } catch (e) { return fromUrl || ""; }
+    }
+    const scanSig = resolveSig();
 
     function clearHybridTimers() {
       if (hybridTimeout) {
@@ -515,18 +531,18 @@
       const locName = data.location || "Склад";
       const hasOldStock = typeof data.old_stock === "number" && !Number.isNaN(data.old_stock);
       const stockChangeText = hasOldStock
-        ? `${data.old_stock} шт. → <b>${data.new_stock} шт.</b>`
-        : `<b>${data.new_stock} шт.</b>`;
+        ? `${esc(data.old_stock)} шт. → <b>${esc(data.new_stock)} шт.</b>`
+        : `<b>${esc(data.new_stock)} шт.</b>`;
 
       resultCard.innerHTML = `
-        <div class="part-num">🔢 ${data.part_number} <span style="color:#30d158;">(+1 шт)</span></div>
-        <div class="part-name">🧩 ${data.part_name}</div>
-        <div class="part-color">🎨 Цвет: ${data.color_name}</div>
-        ${data.year_released ? `<div style="font-size: 13px; color: #ffd60a; font-weight: 600;">📅 Год выпуска: ${data.year_released}</div>` : ""}
+        <div class="part-num">🔢 ${esc(data.part_number)} <span style="color:#30d158;">(+1 шт)</span></div>
+        <div class="part-name">🧩 ${esc(data.part_name)}</div>
+        <div class="part-color">🎨 Цвет: ${esc(data.color_name)}</div>
+        ${data.year_released ? `<div style="font-size: 13px; color: #ffd60a; font-weight: 600;">📅 Год выпуска: ${esc(data.year_released)}</div>` : ""}
         <div class="part-stock" style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #3a3a3c; font-size: 15px; color: #30d158; font-weight: 600;">
-          📦 ${locName}: ${stockChangeText} (${data.price} ₽)
+          📦 ${esc(locName)}: ${stockChangeText} (${esc(data.price)} ₽)
         </div>
-        <button onclick="undoScan(this, ${data.row_num})" style="margin-top: 10px; width: 100%; background: #ff453a; color: white; padding: 10px; border-radius: 8px; font-size: 14px; font-weight: 700; border: none;">
+        <button onclick="undoScan(this, ${Number(data.row_num)})" style="margin-top: 10px; width: 100%; background: #ff453a; color: white; padding: 10px; border-radius: 8px; font-size: 14px; font-weight: 700; border: none;">
           ❌ Ошибка (Отменить +1)
         </button>
       `;
@@ -550,15 +566,15 @@
         const it = items[0];
         const inStock = it.stock > 0;
         const stockColor = inStock ? "#30d158" : "#ff453a";
-        const stockLabel = inStock ? `В наличии: ${it.stock} шт.` : "Нет в наличии (0 шт.)";
+        const stockLabel = inStock ? `В наличии: ${esc(it.stock)} шт.` : "Нет в наличии (0 шт.)";
         const commentHtml = it.comment
-          ? `<div style="font-size: 12px; color: #d1d1d6; margin-top: 4px;">💬 ${it.comment}</div>`
+          ? `<div style="font-size: 12px; color: #d1d1d6; margin-top: 4px;">💬 ${esc(it.comment)}</div>`
           : "";
 
         stockBlockHtml = `
           <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #3a3a3c;">
             <div style="font-size: 16px; font-weight: 800; color: #ffd60a;">
-              💰 ${it.price} ₽ <span style="color: ${stockColor}; font-size: 14px; font-weight: 700;">• ${stockLabel}</span>
+              💰 ${esc(it.price)} ₽ <span style="color: ${stockColor}; font-size: 14px; font-weight: 700;">• ${stockLabel}</span>
             </div>
             ${commentHtml}
           </div>
@@ -567,14 +583,14 @@
         const rowsHtml = items.map(it => {
           const inStock = it.stock > 0;
           const stockColor = inStock ? "#30d158" : "#ff453a";
-          const stockLabel = inStock ? `${it.stock} шт.` : "0 шт.";
-          const commentBadge = it.comment ? ` • 💬 ${it.comment}` : "";
+          const stockLabel = inStock ? `${esc(it.stock)} шт.` : "0 шт.";
+          const commentBadge = it.comment ? ` • 💬 ${esc(it.comment)}` : "";
           // Если позиции разных цветов (пары серых/коричневых) — подписываем цвет
           const colorsDiffer = new Set(items.map(x => x.color)).size > 1;
-          const colorBadge = colorsDiffer && it.color ? `<span style="color:#fff; font-weight:700;">🎨 ${it.color} • </span>` : "";
+          const colorBadge = colorsDiffer && it.color ? `<span style="color:#fff; font-weight:700;">🎨 ${esc(it.color)} • </span>` : "";
           return `
             <div style="background: #3a3a3c; padding: 8px 10px; border-radius: 8px; margin-top: 6px; font-size: 13px;">
-              ${colorBadge}<span style="font-weight: 800; color: #ffd60a;">💰 ${it.price} ₽</span>
+              ${colorBadge}<span style="font-weight: 800; color: #ffd60a;">💰 ${esc(it.price)} ₽</span>
               <span style="color: ${stockColor}; font-weight: 700;"> • 📦 ${stockLabel}</span>
               <span style="color: #d1d1d6; font-size: 12px;">${commentBadge}</span>
             </div>
@@ -590,10 +606,10 @@
       }
 
       resultCard.innerHTML = `
-        <div class="part-num">🔢 ${data.part_number}</div>
-        <div class="part-name">🧩 ${data.part_name}</div>
-        <div class="part-color">🎨 Цвет: ${data.color_name}</div>
-        ${data.year_released ? `<div style="font-size: 13px; color: #ffd60a; font-weight: 600;">📅 Год выпуска: ${data.year_released}</div>` : ""}
+        <div class="part-num">🔢 ${esc(data.part_number)}</div>
+        <div class="part-name">🧩 ${esc(data.part_name)}</div>
+        <div class="part-color">🎨 Цвет: ${esc(data.color_name)}</div>
+        ${data.year_released ? `<div style="font-size: 13px; color: #ffd60a; font-weight: 600;">📅 Год выпуска: ${esc(data.year_released)}</div>` : ""}
         ${stockBlockHtml}
       `;
     }
@@ -627,6 +643,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_add",
+            sig: scanSig,
             image_base64: base64Image,
             user_id: userId || "guest",
             mode: IS_CLIENT_MODE ? "client" : "admin"
@@ -644,7 +661,7 @@
         else if (emptySceneSignature && computeFrameDiff(emptySceneSignature, currentSig) < EMPTY_SCENE_DIFF) emptySceneSignature = null;
       } catch (err) {
         playSound("error");
-        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${err.message}</div>`;
+        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
         requireSceneChange = false;
       } finally {
         isScanning = false;
@@ -672,8 +689,8 @@
     // 🎯 Строка с процентами уверенности Brickognize
     function scoreBadgeHtml(si) {
       if (!si) return "";
-      const top = `🎯 ${si.top_number}: ${pct(si.top_score)}`;
-      const sec = si.second_number ? ` · 2-й: ${si.second_number} — ${pct(si.second_score)}` : "";
+      const top = `🎯 ${esc(si.top_number)}: ${pct(si.top_score)}`;
+      const sec = si.second_number ? ` · 2-й: ${esc(si.second_number)} — ${pct(si.second_score)}` : "";
       const gap = (si.gap !== null && si.gap !== undefined) ? ` · отрыв ${Math.round(si.gap * 100)}` : "";
       const fam = si.family ? " · близнецы" : "";
       const tag = si.chosen_by_user ? " · выбрано вручную" : (si.auto ? " · авто" : " · сомнение");
@@ -686,18 +703,18 @@
 
       const itemsHtml = lastCandidates.map((c, i) => {
         const stockTxt = c.in_catalog
-          ? (c.stock > 0 ? `📦 есть: ${c.stock} шт.` : "📦 в каталоге, 0 шт.")
+          ? (c.stock > 0 ? `📦 есть: ${esc(c.stock)} шт.` : "📦 в каталоге, 0 шт.")
           : "🆕 нет на складе";
         const imgHtml = c.img_url
-          ? `<img src="${c.img_url}" style="width: 56px; height: 56px; object-fit: contain; background: #fff; border-radius: 6px; flex: none;" onerror="this.style.display='none'">`
+          ? `<img src="${esc(c.img_url)}" style="width: 56px; height: 56px; object-fit: contain; background: #fff; border-radius: 6px; flex: none;" onerror="this.style.display='none'">`
           : "";
         return `
           <button onclick="pickCandidate(${i})" style="display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 8px 10px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
             ${imgHtml}
             <div style="flex: 1; min-width: 0;">
-              <div style="font-weight: 800; color: #ffd60a;">${c.part_number} <span style="color: #64d2ff;">${pct(c.score)}</span></div>
-              <div style="color: #f2f2f7; font-size: 12px; line-height: 1.25;">${c.part_name}</div>
-              <div style="color: #8e8e93; font-size: 12px; margin-top: 2px;">🎨 ${c.color_name} · ${stockTxt}</div>
+              <div style="font-weight: 800; color: #ffd60a;">${esc(c.part_number)} <span style="color: #64d2ff;">${pct(c.score)}</span></div>
+              <div style="color: #f2f2f7; font-size: 12px; line-height: 1.25;">${esc(c.part_name)}</div>
+              <div style="color: #8e8e93; font-size: 12px; margin-top: 2px;">🎨 ${esc(c.color_name)} · ${stockTxt}</div>
             </div>
           </button>
         `;
@@ -770,12 +787,12 @@
           }
 
           const buttonsHtml = (data.variants || []).map(v => {
-            const colorBadge = v.color ? ` • 🎨 ${v.color}` : "";
-            const commentBadge = v.comment ? ` • 💬 ${v.comment}` : " • Без пометки";
+            const colorBadge = v.color ? ` • 🎨 ${esc(v.color)}` : "";
+            const commentBadge = v.comment ? ` • 💬 ${esc(v.comment)}` : " • Без пометки";
             return `
-              <button onclick="confirmVariant(${v.row_num})" style="width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 10px 12px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
-                <div style="font-weight: 700; color: #ffd60a;">➕ ${v.price} ₽ (остаток: ${v.stock} шт.)${colorBadge}</div>
-                <div style="color: #d1d1d6; font-size: 12px; margin-top: 2px;">Строка №${v.row_num}${commentBadge}</div>
+              <button onclick="confirmVariant(${Number(v.row_num)})" style="width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 10px 12px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
+                <div style="font-weight: 700; color: #ffd60a;">➕ ${esc(v.price)} ₽ (остаток: ${esc(v.stock)} шт.)${colorBadge}</div>
+                <div style="color: #d1d1d6; font-size: 12px; margin-top: 2px;">Строка №${Number(v.row_num)}${commentBadge}</div>
               </button>
             `;
           }).join("");
@@ -787,15 +804,15 @@
             const safeOptColor = encodeURIComponent(optColor).replace(/'/g, "%27");
             return `
               <button onclick="createNewPartFromScan('${safeNum}', '${safeName}', '${safeOptColor}')" style="width: 100%; text-align: left; background: rgba(48, 209, 88, 0.18); color: #30d158; padding: 10px 12px; border-radius: 8px; margin-top: 6px; font-size: 13px; font-weight: 700; border: 1px solid #30d158;">
-                🆕 Создать на складе: ${optColor} (+1 шт.)
+                🆕 Создать на складе: ${esc(optColor)} (+1 шт.)
               </button>
             `;
           }).join("");
 
           resultCard.innerHTML = `
             <div style="background: rgba(255, 159, 10, 0.15); border: 1px solid #ff9f0a; border-radius: 10px; padding: 10px;">
-              <div style="font-weight: 800; color: #ff9f0a; font-size: 14px;">⚠️ Уточните вариант (${data.part_number})</div>
-              ${data.year_released ? `<div style="font-size: 13px; color: #ffd60a; font-weight: 600; margin-top: 2px;">📅 Год выпуска: ${data.year_released}</div>` : ""}
+              <div style="font-weight: 800; color: #ff9f0a; font-size: 14px;">⚠️ Уточните вариант (${esc(data.part_number)})</div>
+              ${data.year_released ? `<div style="font-size: 13px; color: #ffd60a; font-weight: 600; margin-top: 2px;">📅 Год выпуска: ${esc(data.year_released)}</div>` : ""}
               <div style="font-size: 12px; color: #e5e5ea; margin-top: 2px;">Выберите строку для +1 шт. или создайте новую:</div>
               ${buttonsHtml}
               ${createButtonsHtml}
@@ -814,7 +831,7 @@
           }
 
           const refPriceHtml = data.ref_price_rub > 0
-            ? `<div style="font-size: 13px; color: #ffd60a; margin-top: 4px;">💵 Ориентир BL (Used): <b>~${data.ref_price_rub} ₽</b></div>`
+            ? `<div style="font-size: 13px; color: #ffd60a; margin-top: 4px;">💵 Ориентир BL (Used): <b>~${esc(data.ref_price_rub)} ₽</b></div>`
             : `<div style="font-size: 12px; color: #8e8e93; margin-top: 4px;">💵 Ориентир BL: нет данных</div>`;
 
           const safeNum = encodeURIComponent(data.part_number).replace(/'/g, "%27");
@@ -823,11 +840,11 @@
 
           resultCard.innerHTML = `
             <div style="background: rgba(10, 132, 255, 0.14); border: 1px solid #0a84ff; border-radius: 10px; padding: 10px;">
-              <div style="font-weight: 800; color: #64d2ff; font-size: 14px;">🆕 Нет на складе «${data.location}»</div>
-              <div class="part-num" style="font-size: 17px; margin-top: 4px;">🔢 ${data.part_number}</div>
-              <div class="part-name" style="font-size: 13px;">🧩 ${data.part_name}</div>
-              <div class="part-color" style="font-size: 13px;">🎨 ${data.color_name}</div>
-              ${data.year_released ? `<div style="font-size: 13px; color: #64d2ff; margin-top: 2px;">📅 Год выпуска: <b>${data.year_released}</b></div>` : ""}
+              <div style="font-weight: 800; color: #64d2ff; font-size: 14px;">🆕 Нет на складе «${esc(data.location)}»</div>
+              <div class="part-num" style="font-size: 17px; margin-top: 4px;">🔢 ${esc(data.part_number)}</div>
+              <div class="part-name" style="font-size: 13px;">🧩 ${esc(data.part_name)}</div>
+              <div class="part-color" style="font-size: 13px;">🎨 ${esc(data.color_name)}</div>
+              ${data.year_released ? `<div style="font-size: 13px; color: #64d2ff; margin-top: 2px;">📅 Год выпуска: <b>${esc(data.year_released)}</b></div>` : ""}
               ${refPriceHtml}
               <button onclick="createNewPartFromScan('${safeNum}', '${safeName}', '${safeColor}')" style="width: 100%; background: #30d158; color: #000; padding: 10px 12px; border-radius: 8px; margin-top: 8px; font-size: 14px; font-weight: 800; border: none;">
                 ➕ Создать на складе (${data.ref_price_rub || 0} ₽, +1 шт.)
@@ -842,7 +859,7 @@
           lastFrameSignature = currentSig;
           requireSceneChange = true;
         } else {
-          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">🤷‍♂️ ${data.error || "Не удалось распознать"}</div>`;
+          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">🤷‍♂️ ${esc(data.error || "Не удалось распознать")}</div>`;
           requireSceneChange = false;
         }
 
@@ -862,13 +879,14 @@
       const c = lastCandidates[index];
       if (!c) return;
       lastAlternatives = lastAlternatives.filter((a) => a.part_number !== c.part_number);
-      resultCard.innerHTML = `<div class="status-text">⏳ ${c.part_number}: проверяю склад...</div>`;
+      resultCard.innerHTML = `<div class="status-text">⏳ ${esc(c.part_number)}: проверяю склад...</div>`;
       try {
         const res = await fetch(EDGE_FUNCTION_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_resolve",
+            sig: scanSig,
             user_id: userId || "guest",
             mode: IS_CLIENT_MODE ? "client" : "admin",
             part_number: c.part_number,
@@ -884,7 +902,7 @@
           resumeAutoIfNeeded();
         }
       } catch (err) {
-        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${err.message}</div>`;
+        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
       }
     }
 
@@ -896,6 +914,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_confirm_row",
+            sig: scanSig,
             row_num: rowNum,
             user_id: userId
           })
@@ -908,10 +927,10 @@
           resumeAutoIfNeeded();
         } else {
           playSound("error");
-          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${data.error}</div>`;
+          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${esc(data.error)}</div>`;
         }
       } catch (err) {
-        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${err.message}</div>`;
+        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
       }
     }
     async function createNewPartFromScan(encodedNum, encodedName, encodedColor) {
@@ -926,6 +945,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_create_new",
+            sig: scanSig,
             user_id: userId,
             part_number: partNumber,
             part_name: partName,
@@ -940,10 +960,10 @@
           resumeAutoIfNeeded();
         } else {
           playSound("error");
-          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${data.error || "Ошибка создания"}</div>`;
+          resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${esc(data.error || "Ошибка создания")}</div>`;
         }
       } catch (err) {
-        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${err.message}</div>`;
+        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
       }
     }
 
@@ -960,11 +980,18 @@
       const hasAlternatives = lastAlternatives.length > 0;
       pauseAutoForChoice(); // ждём: другой вариант, номер вручную или «Пропустить»
       try {
-        await fetch(EDGE_FUNCTION_URL, {
+        const res = await fetch(EDGE_FUNCTION_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "live_scan_undo", row_num: rowNum })
+          body: JSON.stringify({ action: "live_scan_undo", row_num: rowNum, user_id: userId, sig: scanSig })
         });
+        const undoData = await res.json();
+        if (!undoData.success) {
+          playSound("error");
+          btn.disabled = false;
+          btn.textContent = "❌ " + (undoData.error || "Не отменено");
+          return;
+        }
         playSound("undo");
         showAlternatives("↩️ Отменено (-1 шт.)", hasAlternatives ? "Может, это одна из этих деталей?" : "Других вариантов нет — пропустите деталь или распознайте её по фото в боте.");
       } catch (err) {
