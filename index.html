@@ -73,9 +73,12 @@
       min-height: 92px;
       display: flex;
       flex-direction: column;
-      justify-content: center;
       gap: 6px;
+      max-height: 58vh;
+      overflow-y: auto;
     }
+    .result-card > * { flex-shrink: 0; }
+    .result-card > .status-text { margin: auto 0; }
     .part-num {
       font-size: 20px;
       font-weight: 800;
@@ -812,6 +815,13 @@
       return `<div style="font-size: 11px; color: #8e8e93; margin-bottom: 4px;">${top}${sec}${gap}${fam}${tag}</div>`;
     }
 
+    // Старый и новый серый (коричневый) по фото почти не отличить — подписываем
+    function shadeLabel(color) {
+      if (["Light Gray", "Dark Gray", "Brown"].includes(color)) return " — старый";
+      if (["Light Bluish Gray", "Dark Bluish Gray", "Reddish Brown"].includes(color)) return " — новый";
+      return "";
+    }
+
     function renderPickCandidates(data, title = "🤔 Уточните деталь", subtitle = "Нейросеть сомневается между вариантами:") {
       lastCandidates = Array.isArray(data.candidates) ? data.candidates : [];
       lastScoreInfo = data.score_info || null;
@@ -827,9 +837,9 @@
           <button onclick="pickCandidate(${i})" style="display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 8px 10px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
             ${imgHtml}
             <div style="flex: 1; min-width: 0;">
-              <div style="font-weight: 800; color: #ffd60a;">${esc(c.part_number)} <span style="color: #64d2ff;">${pct(c.score)}</span></div>
+              <div style="font-weight: 800; color: #ffd60a;">${esc(c.part_number)} <span style="color: #64d2ff;">${c.score === null || c.score === undefined ? "" : pct(c.score)}</span></div>
               <div style="color: #f2f2f7; font-size: 12px; line-height: 1.25;">${esc(c.part_name)}</div>
-              <div style="color: #8e8e93; font-size: 12px; margin-top: 2px;">🎨 ${esc(c.color_name)} · ${stockTxt}</div>
+              <div style="color: #8e8e93; font-size: 12px; margin-top: 2px;">🎨 <b style="color: #fff;">${esc(c.color_name)}</b>${shadeLabel(c.color_name)}${c.years ? ` · ${esc(c.years)}` : ""}<br>${stockTxt}</div>
             </div>
           </button>
         `;
@@ -982,7 +992,7 @@
     async function pickCandidate(index) {
       const c = lastCandidates[index];
       if (!c) return;
-      lastAlternatives = lastAlternatives.filter((a) => a.part_number !== c.part_number);
+      lastAlternatives = lastAlternatives.filter((a) => a.part_number !== c.part_number || a.color_name !== c.color_name);
       resultCard.innerHTML = `<div class="status-text">⏳ ${esc(c.part_number)}: проверяю склад...</div>`;
       try {
         const res = await fetch(EDGE_FUNCTION_URL, {
