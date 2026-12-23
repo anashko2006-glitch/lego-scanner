@@ -127,7 +127,7 @@
       background: #30d158;
       color: #000;
     }
-    #soundBtn {
+    #soundBtn, #bgBtn {
       position: absolute;
       top: 10px;
       right: 10px;
@@ -141,6 +141,13 @@
       color: #fff;
       font-size: 19px;
     }
+    #bgBtn {
+      right: auto;
+      left: 10px;
+    }
+    #bgBtn.active {
+      background: #30d158;
+    }
     #autoBtn.waiting {
       background: #ffd60a;
       color: #000;
@@ -151,6 +158,7 @@
 
   <div class="camera-box">
     <span class="badge" id="modeBadge">Гибридный режим склада</span>
+    <button id="bgBtn" title="Запомнить пустой фон">🎯</button>
     <button id="soundBtn" title="Звук">🔊</button>
     <video id="video" autoplay playsinline muted></video>
     <div class="reticle" id="reticle"></div>
@@ -186,6 +194,7 @@
     const EMPTY_SHORT = 2;          // лист пуст столько замеров — деталь, похоже, убрали
     const EMPTY_LONG = 4;           // лист пуст ≈0,5 с — убрали точно: следующая деталь новая, даже если точно такая же
     const CELL_DIFF = 24;           // насколько должна измениться клетка, чтобы считаться другой (0..255)
+    const BG_DIFF = 16;             // то же при сравнении с запомненным фоном (кнопка 🎯): чувствительнее, чтобы видеть тёмное на тёмном
     const MIN_CHANGED_CELLS = 10;   // сколько клеток должно измениться, чтобы деталь считалась другой
     const MAX_SHIFT = 14;           // сдвиг той же детали или телефона (в клетках), который не считаем сменой
 
@@ -280,6 +289,7 @@
     // Слежение за сменой детали
     let lastFrame = null;   // кадр последнего снимка
     let emptyFrame = null;  // кадр, на котором ничего не распозналось (фон или неудачно лежащая деталь)
+    let bgFrame = null;     // пустой стол, запомненный кнопкой 🎯
     let prevFrame = null;   // предыдущий замер
     let stillTicks = 0;     // сколько замеров подряд кадр неподвижен
     let emptyTicks = 0;     // сколько замеров подряд лист пуст
@@ -419,27 +429,45 @@
       return f.range;
     }
 
+    // Сколько клеток нельзя считать «той же картинкой»
+    function changeLimit(a, b) {
+      // Контуры самого стола (блики, узор) к детали не относятся
+      const own = Math.max(a.edges, b.edges) - (bgFrame ? bgFrame.edges : 0);
+      return Math.max(MIN_CHANGED_CELLS, Math.min(18, Math.round(own * 0.1)));
+    }
+
+    // Число изменившихся клеток при сдвиге (dx, dy). Сравниваем в обе стороны: и появившееся, и исчезнувшее.
+    // Дальше stopAt не считаем.
+    function changedCells(ref, cur, gain, cellDiff, dx, dy, stopAt) {
+      const r = neighbourRange(ref);
+      const q = neighbourRange(cur);
+      let appeared = 0;
+      let gone = 0;
+      for (let y = Math.max(0, dy); y < Math.min(GRID, GRID + dy); y++) {
+        for (let x = Math.max(0, dx); x < Math.min(GRID, GRID + dx); x++) {
+          const i = (y * GRID + x) * 4;
+          const j = ((y - dy) * GRID + (x - dx)) * 4;
+          let a = false;
+          let g = false;
+          for (let c = 0; c < 3; c++) {
+            const v = cur.px[i + c] / gain[c];
+            if (v > r.hi[j + c] + cellDiff || v < r.lo[j + c] - cellDiff) a = true;
+            const w = ref.px[j + c];
+            if (w > q.hi[i + c] / gain[c] + cellDiff || w < q.lo[i + c] / gain[c] - cellDiff) g = true;
+          }
+          if (a) appeared++;
+          if (g) gone++;
+        }
+        if (appeared >= stopAt || gone >= stopAt) break;
+      }
+      return Math.max(appeared, gone);
+    }
+
     // Другая ли деталь в кадре cur по сравнению с ref. maxShift — допустимый сдвиг той же детали, в клетках
     function isDifferentScene(ref, cur, maxShift) {
       const gain = lightGain(ref, cur);
-      const { lo, hi } = neighbourRange(ref);
-      const limit = Math.max(MIN_CHANGED_CELLS, Math.min(40, Math.round(Math.max(ref.edges, cur.edges) * 0.1)));
-
-      const sameAt = (dx, dy) => {
-        let n = 0;
-        for (let y = Math.max(0, dy); y < Math.min(GRID, GRID + dy); y++) {
-          for (let x = Math.max(0, dx); x < Math.min(GRID, GRID + dx); x++) {
-            const i = (y * GRID + x) * 4;
-            const j = ((y - dy) * GRID + (x - dx)) * 4;
-            for (let c = 0; c < 3; c++) {
-              const v = cur.px[i + c] / gain[c];
-              if (v > hi[j + c] + CELL_DIFF || v < lo[j + c] - CELL_DIFF) { n++; break; }
-            }
-            if (n >= limit) return false;
-          }
-        }
-        return true;
-      };
+      const limit = changeLimit(ref, cur);
+      const sameAt = (dx, dy) => changedCells(ref, cur, gain, CELL_DIFF, dx, dy, limit) < limit;
 
       if (sameAt(0, 0)) return false;
       for (let dy = -maxShift; dy <= maxShift; dy += 2) {
@@ -451,9 +479,19 @@
     }
 
     function isEmptyScene(f) {
-      // Если прошлая деталь почти сливалась с листом (белая), требуем более чистый лист
-      const limit = lastFrame ? Math.min(EMPTY_EDGES, lastFrame.edges * 0.35) : EMPTY_EDGES;
-      if (f.edges < limit) return true;
+      // Если прошлая деталь почти сливалась с фоном (белая на белом), требуем более чистый фон
+      const clean = f.edges < (lastFrame ? Math.min(EMPTY_EDGES, lastFrame.edges * 0.35) : EMPTY_EDGES);
+
+      if (bgFrame) {
+        const n = changedCells(bgFrame, f, lightGain(bgFrame, f), BG_DIFF, 0, 0, Infinity);
+        if (n < changeLimit(bgFrame, f)) return true;
+        // Контуров нет, но часть кадра не похожа на фон — неконтрастная деталь. Если другой почти весь кадр — сменили фон.
+        if (clean) return n > (GRID * GRID) / 2;
+        // Телефон или стол чуть сдвинулись вместе с узором
+        if (bgFrame.edges >= EMPTY_EDGES && !isDifferentScene(bgFrame, f, MAX_SHIFT)) return true;
+      } else if (clean) {
+        return true;
+      }
       return !!emptyFrame && !isDifferentScene(emptyFrame, f, 0);
     }
 
@@ -1051,6 +1089,19 @@
       if (document.hidden && (isHybridActive || wasAutoPaused)) {
         stopHybridMode();
       }
+    });
+
+    // 🎯 Запомнить пустой стол: нужно на тёмном, глянцевом или узорчатом фоне
+    const bgBtn = document.getElementById("bgBtn");
+    bgBtn.addEventListener("click", () => {
+      const f = getWatchFrame();
+      if (!f || isScanning) return;
+      if (wasAutoPaused) return; // открыта карточка выбора — не затираем её
+      bgFrame = f;
+      emptyFrame = null;
+      emptySeen = EMPTY_LONG;
+      bgBtn.classList.add("active");
+      resultCard.innerHTML = `<div class="status-text">🎯 Фон запомнен. Кладите детали. Если в прицеле была деталь — уберите её и нажмите 🎯 ещё раз.</div>`;
     });
 
     // 🔊 Включение/выключение звука (запоминается на устройстве)
