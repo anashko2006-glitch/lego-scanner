@@ -57,21 +57,6 @@
       text-transform: uppercase;
       white-space: nowrap;
     }
-    .hybrid-progress-wrap {
-      position: absolute;
-      bottom: 0;
-      left: 0;
-      width: 100%;
-      height: 4px;
-      background: rgba(255, 255, 255, 0.15);
-      display: none;
-    }
-    .hybrid-progress-bar {
-      height: 100%;
-      width: 0%;
-      background: #30d158;
-      transition: width 0.1s linear;
-    }
     .panel {
       background: #1c1c1e;
       padding: 16px;
@@ -169,9 +154,6 @@
     <button id="soundBtn" title="Звук">🔊</button>
     <video id="video" autoplay playsinline muted></video>
     <div class="reticle" id="reticle"></div>
-    <div class="hybrid-progress-wrap" id="progressWrap">
-      <div class="hybrid-progress-bar" id="progressBar"></div>
-    </div>
   </div>
 
   <div class="panel">
@@ -186,19 +168,26 @@
   </div>
 
   <canvas id="canvas" style="display:none;"></canvas>
-  <canvas id="diffCanvas" width="32" height="32" style="display:none;"></canvas>
+  <canvas id="diffCanvas" width="64" height="64" style="display:none;"></canvas>
 
   <script>
     const EDGE_FUNCTION_URL = "https://zpjmccnrfarkmmzvzbfj.supabase.co/functions/v1/telegram-bot";
     const IS_CLIENT_MODE = new URLSearchParams(window.location.search).get("mode") === "client";
-    // Гибрид без таймера: следующий снимок — как только в прицеле сменилась деталь (или сдвинули камеру)
-    // и картинка успокоилась. Пороги — средняя разница яркости 32×32 слепков (0..255).
-    // Чувствительность. Больше SCENE_CHANGE_DIFF / SAME_SCENE_DIFF и STILL_CHECKS — сканер спокойнее.
-    const SCENE_CHANGE_DIFF = 20;   // насколько кадр должен отличаться от прошлого снимка, чтобы начать «фиксировать»
-    const SAME_SCENE_DIFF = 16;     // если после успокоения кадр отличается от прошлого снимка меньше — это та же деталь (стол дёрнулся), не снимаем
-    const STILL_DIFF = 6;           // ниже — кадр считается неподвижным
-    const STILL_CHECKS = 4;         // сколько неподвижных замеров подряд (по 250 мс ≈ 1 с) перед снимком
-    const EMPTY_SCENE_DIFF = 10;    // кадр почти как «пустой стол» — не распознаём
+    // Гибрид без таймера: следующий снимок — как только в прицеле сменилась деталь и картинка успокоилась.
+    // Кадр сжимается до сетки 64×64. Считаем не среднюю разницу по всему кадру (мелкая деталь на белом листе
+    // её почти не меняет), а число изменившихся клеток — и отдельно замечаем пустой лист между деталями.
+    const GRID = 64;
+    const WATCH_CROP = 0.56;        // за какой частью кадра следим (примерно рамка прицела)
+    const TICK_MS = 120;            // как часто смотрим на кадр
+    const STILL_CHECKS = 4;         // сколько неподвижных замеров подряд перед снимком (4 × 120 мс ≈ 0,5 с)
+    const STILL_CHECKS_EDGE = 10;   // то же, если что-то пересекает край прицела (обычно рука)
+    const EDGE_DIFF = 12;           // перепад яркости между соседними клетками, который считаем контуром детали
+    const EMPTY_EDGES = 10;         // контурных клеток меньше — лист пустой. Больше число — спокойнее к соринкам, но хуже видит белые детали
+    const EMPTY_SHORT = 2;          // лист пуст столько замеров — деталь, похоже, убрали
+    const EMPTY_LONG = 4;           // лист пуст ≈0,5 с — убрали точно: следующая деталь новая, даже если точно такая же
+    const CELL_DIFF = 24;           // насколько должна измениться клетка, чтобы считаться другой (0..255)
+    const MIN_CHANGED_CELLS = 10;   // сколько клеток должно измениться, чтобы деталь считалась другой
+    const MAX_SHIFT = 14;           // сдвиг той же детали или телефона (в клетках), который не считаем сменой
 
     // ===== 🔊 Звуковое сопровождение (синтез в браузере, без файлов) =====
     let soundOn = true;
@@ -276,8 +265,6 @@
     const resultCard = document.getElementById("resultCard");
     const scanBtn = document.getElementById("scanBtn");
     const autoBtn = document.getElementById("autoBtn");
-    const progressWrap = document.getElementById("progressWrap");
-    const progressBar = document.getElementById("progressBar");
 
     // Данные из базы вставляем в страницу только как текст
     function esc(t) {
@@ -288,14 +275,15 @@
     let isScanning = false;
     let isHybridActive = false;
     let wasAutoPaused = false;
-    let hybridTimeout = null;
-    let countdownInterval = null;
-    let swapPollInterval = null;
+    let watchInterval = null;
 
-    // Защита от повторного сканирования той же неподвижной детали
-    let requireSceneChange = false;
-    let lastFrameSignature = null;
-    let emptySceneSignature = null; // слепок кадра, на котором ничего не распозналось (пустой стол/фон)
+    // Слежение за сменой детали
+    let lastFrame = null;   // кадр последнего снимка
+    let emptyFrame = null;  // кадр, на котором ничего не распозналось (фон или неудачно лежащая деталь)
+    let prevFrame = null;   // предыдущий замер
+    let stillTicks = 0;     // сколько замеров подряд кадр неподвижен
+    let emptyTicks = 0;     // сколько замеров подряд лист пуст
+    let emptySeen = 0;      // самый долгий «пустой лист» после последнего снимка
 
     async function startCamera() {
       try {
@@ -340,33 +328,133 @@
       return canvas.toDataURL("image/jpeg", 0.82);
     }
 
-    // Снимаем компактный слепок центра кадра (32x32) для определения смены детали
-    function getFrameSignature() {
+    // Слепок прицела: сетка GRID×GRID + число контурных клеток
+    function getWatchFrame() {
       const vw = video.videoWidth;
       const vh = video.videoHeight;
       if (!vw || !vh) return null;
 
-      const cropSize = Math.min(vw, vh) * 0.65;
-      const sx = (vw - cropSize) / 2;
-      const sy = (vh - cropSize) / 2;
-
+      const cropSize = Math.min(vw, vh) * WATCH_CROP;
       const dCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
-      dCtx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, 32, 32);
-      return dCtx.getImageData(0, 0, 32, 32).data;
+      dCtx.imageSmoothingEnabled = true;
+      dCtx.imageSmoothingQuality = "high";
+      dCtx.drawImage(video, (vw - cropSize) / 2, (vh - cropSize) / 2, cropSize, cropSize, 0, 0, GRID, GRID);
+      const px = dCtx.getImageData(0, 0, GRID, GRID).data;
+
+      // Контур — резкий перепад между близкими клетками. Плавные тени и неровный свет на листе сюда не попадают.
+      let edges = 0;
+      let borderEdges = 0;
+      for (let y = 0; y < GRID - 2; y++) {
+        for (let x = 0; x < GRID - 2; x++) {
+          const i = (y * GRID + x) * 4;
+          const r = i + 8;
+          const d = i + GRID * 8;
+          let m = 0;
+          for (let c = 0; c < 3; c++) {
+            m = Math.max(m, Math.abs(px[i + c] - px[r + c]), Math.abs(px[i + c] - px[d + c]));
+          }
+          if (m > EDGE_DIFF) {
+            edges++;
+            if (x === 0 || y === 0 || x === GRID - 3 || y === GRID - 3) borderEdges++;
+          }
+        }
+      }
+      return { px, edges, borderEdges, range: null };
     }
 
-    // Вычисляем среднюю разницу яркости пикселей между двумя кадрами (0..255)
-    function computeFrameDiff(sigA, sigB) {
-      if (!sigA || !sigB || sigA.length !== sigB.length) return 255;
-      let totalDiff = 0;
-      const pixels = sigA.length / 4;
-      for (let i = 0; i < sigA.length; i += 4) {
-        const dR = Math.abs(sigA[i] - sigB[i]);
-        const dG = Math.abs(sigA[i + 1] - sigB[i + 1]);
-        const dB = Math.abs(sigA[i + 2] - sigB[i + 2]);
-        totalDiff += (dR + dG + dB) / 3;
+    // Во сколько раз изменилась яркость между кадрами (автоэкспозиция, тень): медиана отношения по каждому каналу
+    function lightGain(a, b) {
+      return [0, 1, 2].map((c) => {
+        const hist = new Uint16Array(301);
+        let total = 0;
+        for (let i = c; i < a.px.length; i += 4) {
+          if (a.px[i] < 30) continue; // на чёрном отношение ненадёжно
+          hist[Math.min(300, Math.round((b.px[i] / a.px[i]) * 100))]++;
+          total++;
+        }
+        if (total < 200) return 1;
+        let sum = 0;
+        let k = 0;
+        while (k < 300 && (sum += hist[k]) < total / 2) k++;
+        return Math.max(0.5, Math.min(2, k / 100));
+      });
+    }
+
+    // Сколько клеток изменилось между двумя соседними замерами
+    function countMovedCells(a, b) {
+      const gain = lightGain(a, b);
+      let n = 0;
+      for (let i = 0; i < a.px.length; i += 4) {
+        if (Math.abs(b.px[i] / gain[0] - a.px[i]) > CELL_DIFF ||
+            Math.abs(b.px[i + 1] / gain[1] - a.px[i + 1]) > CELL_DIFF ||
+            Math.abs(b.px[i + 2] / gain[2] - a.px[i + 2]) > CELL_DIFF) n++;
       }
-      return totalDiff / pixels;
+      return n;
+    }
+
+    // Минимум и максимум цвета вокруг каждой клетки (3×3), чтобы дрожание на одну клетку не считалось изменением
+    function neighbourRange(f) {
+      if (f.range) return f.range;
+      const lo = new Uint8Array(f.px.length);
+      const hi = new Uint8Array(f.px.length);
+      for (let y = 0; y < GRID; y++) {
+        for (let x = 0; x < GRID; x++) {
+          for (let c = 0; c < 3; c++) {
+            let mn = 255;
+            let mx = 0;
+            for (let yy = Math.max(0, y - 1); yy <= Math.min(GRID - 1, y + 1); yy++) {
+              for (let xx = Math.max(0, x - 1); xx <= Math.min(GRID - 1, x + 1); xx++) {
+                const v = f.px[(yy * GRID + xx) * 4 + c];
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+              }
+            }
+            const i = (y * GRID + x) * 4 + c;
+            lo[i] = mn;
+            hi[i] = mx;
+          }
+        }
+      }
+      f.range = { lo, hi };
+      return f.range;
+    }
+
+    // Другая ли деталь в кадре cur по сравнению с ref. maxShift — допустимый сдвиг той же детали, в клетках
+    function isDifferentScene(ref, cur, maxShift) {
+      const gain = lightGain(ref, cur);
+      const { lo, hi } = neighbourRange(ref);
+      const limit = Math.max(MIN_CHANGED_CELLS, Math.min(40, Math.round(Math.max(ref.edges, cur.edges) * 0.1)));
+
+      const sameAt = (dx, dy) => {
+        let n = 0;
+        for (let y = Math.max(0, dy); y < Math.min(GRID, GRID + dy); y++) {
+          for (let x = Math.max(0, dx); x < Math.min(GRID, GRID + dx); x++) {
+            const i = (y * GRID + x) * 4;
+            const j = ((y - dy) * GRID + (x - dx)) * 4;
+            for (let c = 0; c < 3; c++) {
+              const v = cur.px[i + c] / gain[c];
+              if (v > hi[j + c] + CELL_DIFF || v < lo[j + c] - CELL_DIFF) { n++; break; }
+            }
+            if (n >= limit) return false;
+          }
+        }
+        return true;
+      };
+
+      if (sameAt(0, 0)) return false;
+      for (let dy = -maxShift; dy <= maxShift; dy += 2) {
+        for (let dx = -maxShift; dx <= maxShift; dx += 2) {
+          if (sameAt(dx, dy)) return false;
+        }
+      }
+      return true;
+    }
+
+    function isEmptyScene(f) {
+      // Если прошлая деталь почти сливалась с листом (белая), требуем более чистый лист
+      const limit = lastFrame ? Math.min(EMPTY_EDGES, lastFrame.edges * 0.35) : EMPTY_EDGES;
+      if (f.edges < limit) return true;
+      return !!emptyFrame && !isDifferentScene(emptyFrame, f, 0);
     }
 
     function resolveUserId() {
@@ -403,115 +491,75 @@
     }
     const scanSig = resolveSig();
 
-    function clearHybridTimers() {
-      if (hybridTimeout) {
-        clearTimeout(hybridTimeout);
-        hybridTimeout = null;
-      }
-      if (countdownInterval) {
-        clearInterval(countdownInterval);
-        countdownInterval = null;
-      }
-      if (swapPollInterval) {
-        clearInterval(swapPollInterval);
-        swapPollInterval = null;
-      }
-      progressWrap.style.display = "none";
-      progressBar.style.width = "0%";
-      reticle.classList.remove("waiting-swap");
+    function setAutoState(text, cls) {
+      autoBtn.classList.remove("active", "waiting");
+      if (cls) autoBtn.classList.add(cls);
+      autoBtn.textContent = text;
+      reticle.classList.toggle("waiting-swap", cls === "waiting");
+    }
+
+    function startWatching() {
+      stopWatching();
+      watchInterval = setInterval(watchTick, TICK_MS);
+    }
+
+    function stopWatching() {
+      if (watchInterval) clearInterval(watchInterval);
+      watchInterval = null;
+      prevFrame = null;
+      stillTicks = 0;
+      emptyTicks = 0;
+      emptySeen = 0;
     }
 
     function stopHybridMode() {
       isHybridActive = false;
       wasAutoPaused = false;
-      clearHybridTimers();
-      autoBtn.classList.remove("active", "waiting");
-      autoBtn.textContent = "🔄 Гибрид: ВЫКЛ";
+      stopWatching();
+      setAutoState("🔄 Гибрид: ВЫКЛ", "");
     }
 
-    // Раньше здесь был таймер 3,5 с. Теперь гибрид ждёт только смены детали в прицеле.
-    function scheduleNextHybridCycle() {
-      clearHybridTimers();
-      if (!isHybridActive || wasAutoPaused) return;
-      waitForPartSwap();
-    }
+    // Следим за прицелом всё время, пока включён гибрид, — и во время распознавания, и во время выбора варианта:
+    // деталь часто меняют, не дожидаясь ответа.
+    function watchTick() {
+      if (!isHybridActive) return;
+      const f = getWatchFrame();
+      if (!f) return;
 
-    function waitForPartSwap() {
-      clearHybridTimers();
-      if (!isHybridActive || wasAutoPaused) return;
+      const still = prevFrame && countMovedCells(prevFrame, f) <= Math.min(50, Math.max(16, f.edges * 0.3));
+      prevFrame = f;
+      stillTicks = still ? stillTicks + 1 : 0;
 
-      autoBtn.classList.remove("active");
-      autoBtn.classList.add("waiting");
-      autoBtn.textContent = "👀 Жду смену детали";
-      reticle.classList.add("waiting-swap");
+      const empty = isEmptyScene(f);
+      emptyTicks = empty && still ? emptyTicks + 1 : 0;
+      emptySeen = Math.max(emptySeen, emptyTicks);
 
-      // Не с чем сравнивать (первый запуск) — снимаем сразу
-      if (!lastFrameSignature) {
-        clearHybridTimers();
-        scanFrame(false);
+      if (isScanning || wasAutoPaused) return;
+
+      if (empty) {
+        setAutoState("👀 Положите деталь", "waiting");
+        return;
+      }
+      if (stillTicks < (f.borderEdges > 2 ? STILL_CHECKS_EDGE : STILL_CHECKS)) {
+        if (!lastFrame || emptySeen >= EMPTY_SHORT || !still) setAutoState("✋ Фиксирую...", "waiting");
         return;
       }
 
-      let stableChecks = 0;
-      let prevCheckSig = getFrameSignature();
-      let sceneChanged = false;
-
-      swapPollInterval = setInterval(() => {
-        if (!isHybridActive || wasAutoPaused || isScanning) return;
-
-        const currentSig = getFrameSignature();
-        if (!currentSig) return;
-
-        // 1. Ждём, пока кадр заметно изменится относительно прошлого снимка: деталь убрали/поставили или сдвинули камеру
-        if (!sceneChanged) {
-          if (computeFrameDiff(lastFrameSignature, currentSig) > SCENE_CHANGE_DIFF) {
-            sceneChanged = true;
-            stableChecks = 0;
-            autoBtn.textContent = "✋ Фиксирую...";
-          }
-          prevCheckSig = currentSig;
-          return;
-        }
-
-        // 2. После изменения ждём, пока рука уйдёт и кадр успокоится
-        const motionDiff = computeFrameDiff(prevCheckSig, currentSig);
-        prevCheckSig = currentSig;
-        if (motionDiff >= STILL_DIFF) {
-          stableChecks = 0;
-          return;
-        }
-        stableChecks++;
-        if (stableChecks < STILL_CHECKS) return;
-
-        // 3. Кадр успокоился и почти такой же, как при прошлом снимке — это была встряска (стол дёрнулся, тень), а не новая деталь
-        if (computeFrameDiff(lastFrameSignature, currentSig) < SAME_SCENE_DIFF) {
-          sceneChanged = false;
-          stableChecks = 0;
-          autoBtn.textContent = "👀 Жду смену детали";
-          return;
-        }
-
-        // 4. В прицеле пустой стол (деталь убрали, новую ещё не положили) — не тратим распознавание
-        if (emptySceneSignature && computeFrameDiff(emptySceneSignature, currentSig) < EMPTY_SCENE_DIFF) {
-          lastFrameSignature = currentSig;
-          sceneChanged = false;
-          stableChecks = 0;
-          autoBtn.textContent = "👀 Положите деталь";
-          return;
-        }
-
-        clearHybridTimers();
-        requireSceneChange = false;
-        scanFrame(false);
-      }, 250);
+      const isNewPart = !lastFrame
+        || emptySeen >= EMPTY_LONG
+        || isDifferentScene(lastFrame, f, emptySeen >= EMPTY_SHORT ? 0 : MAX_SHIFT);
+      if (!isNewPart) {
+        emptySeen = 0;
+        setAutoState("👀 Жду смену детали", "waiting");
+        return;
+      }
+      scanFrame(false);
     }
 
     function pauseAutoForChoice() {
       if (isHybridActive) {
-        clearHybridTimers();
         wasAutoPaused = true;
-        autoBtn.classList.remove("active", "waiting");
-        autoBtn.textContent = "⏸ Пауза (выбор)";
+        setAutoState("⏸ Пауза (выбор)", "");
       }
     }
 
@@ -519,7 +567,7 @@
       if (wasAutoPaused) {
         wasAutoPaused = false;
         isHybridActive = true;
-        scheduleNextHybridCycle();
+        setAutoState("👀 Жду смену детали", "waiting");
       }
     }
 
@@ -621,7 +669,7 @@
       const base64Image = captureCenterCrop();
       if (!base64Image) return;
 
-      const currentSig = getFrameSignature();
+      const shotFrame = getWatchFrame();
 
       userId = resolveUserId();
       if (!userId && !IS_CLIENT_MODE) {
@@ -629,13 +677,15 @@
         return;
       }
 
-      clearHybridTimers();
       isScanning = true;
+      // Смену детали отсчитываем от этого снимка
+      lastFrame = shotFrame;
+      emptyTicks = 0;
+      emptySeen = 0;
+      if (isHybridActive) setAutoState("🔄 Гибрид: ВКЛ", "active");
       playSound("shutter");
       scanBtn.disabled = true;
       scanBtn.textContent = "⏳ Распознаю...";
-
-      let needChoicePause = false;
 
       try {
         const res = await fetch(EDGE_FUNCTION_URL, {
@@ -655,24 +705,18 @@
           lastAlternatives = Array.isArray(data.alternatives) ? data.alternatives : [];
           lastScoreInfo = data.score_info || null;
         }
-        needChoicePause = renderScanResponse(data, currentSig);
-        // Ничего не распознали — скорее всего, в прицеле пустой стол: запоминаем, чтобы не снимать его снова
-        if (!data.success) emptySceneSignature = currentSig;
-        else if (emptySceneSignature && computeFrameDiff(emptySceneSignature, currentSig) < EMPTY_SCENE_DIFF) emptySceneSignature = null;
+        renderScanResponse(data);
+        // Ничего не распознали: пока в прицеле та же картинка, повторно не снимаем
+        if (!data.success) emptyFrame = shotFrame;
+        else if (emptyFrame && !isDifferentScene(emptyFrame, shotFrame, 0)) emptyFrame = null;
       } catch (err) {
         playSound("error");
         resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
-        requireSceneChange = false;
       } finally {
         isScanning = false;
         scanBtn.disabled = false;
         scanBtn.textContent = "📷 Распознать";
-        // Следующий снимок — только после смены детали, даже если этот не удался (поправьте деталь или нажмите «Распознать»)
-        if (currentSig) lastFrameSignature = currentSig;
-
-        if (isHybridActive && !needChoicePause && !wasAutoPaused) {
-          scheduleNextHybridCycle();
-        }
+        // Следующий снимок сделает watchTick, когда увидит смену детали
       }
     }
 
@@ -751,7 +795,7 @@
     }
 
     // Возвращает true, если автосканирование нужно поставить на паузу (ждём выбора)
-    function renderScanResponse(data, currentSig) {
+    function renderScanResponse(data) {
       let pause = false;
 
       // 🔊 Звук по результату
@@ -763,8 +807,6 @@
 
       if (data.success && data.mode === "pick_candidate") {
         pause = true;
-        lastFrameSignature = currentSig;
-        requireSceneChange = true;
         pauseAutoForChoice();
         if (window.Telegram?.WebApp?.HapticFeedback) {
           window.Telegram.WebApp.HapticFeedback.notificationOccurred("warning");
@@ -775,12 +817,8 @@
 
         if (data.success && data.mode === "client_info") {
           renderClientCard(data);
-          lastFrameSignature = currentSig;
-          requireSceneChange = true;
         } else if (data.success && data.mode === "choose") {
           pause = true;
-          lastFrameSignature = currentSig;
-          requireSceneChange = true;
           pauseAutoForChoice();
           if (window.Telegram?.WebApp?.HapticFeedback) {
             window.Telegram.WebApp.HapticFeedback.notificationOccurred("warning");
@@ -823,8 +861,6 @@
           `;
           } else if (data.success && data.mode === "not_found") {
           pause = true;
-          lastFrameSignature = currentSig;
-          requireSceneChange = true;
           pauseAutoForChoice();
           if (window.Telegram?.WebApp?.HapticFeedback) {
             window.Telegram.WebApp.HapticFeedback.notificationOccurred("warning");
@@ -856,11 +892,8 @@
           `;
         } else if (data.success && data.mode === "added") {
           renderAddedCard(data);
-          lastFrameSignature = currentSig;
-          requireSceneChange = true;
         } else {
           resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">🤷‍♂️ ${esc(data.error || "Не удалось распознать")}</div>`;
-          requireSceneChange = false;
         }
 
       // Проценты уверенности сверху любой карточки
@@ -896,9 +929,8 @@
           })
         });
         const data = await res.json();
-        const pause = renderScanResponse(data, lastFrameSignature);
+        const pause = renderScanResponse(data);
         if (!pause) {
-          requireSceneChange = true;
           resumeAutoIfNeeded();
         }
       } catch (err) {
@@ -923,7 +955,6 @@
         if (data.success) {
           playSound("added");
           renderAddedCard(data);
-          requireSceneChange = true;
           resumeAutoIfNeeded();
         } else {
           playSound("error");
@@ -956,7 +987,6 @@
         if (data.success) {
           playSound("created");
           renderAddedCard(data);
-          requireSceneChange = true;
           resumeAutoIfNeeded();
         } else {
           playSound("error");
@@ -969,14 +999,12 @@
 
     function cancelChoice() {
       resultCard.innerHTML = `<div class="status-text">Деталь пропущена. Сканируйте дальше.</div>`;
-      requireSceneChange = true;
       resumeAutoIfNeeded();
     }
 
     async function undoScan(btn, rowNum) {
       btn.disabled = true;
       btn.textContent = "⏳ Отменяю...";
-      requireSceneChange = true;
       const hasAlternatives = lastAlternatives.length > 0;
       pauseAutoForChoice(); // ждём: другой вариант, номер вручную или «Пропустить»
       try {
@@ -1002,7 +1030,6 @@
     // Ручной спуск работает мгновенно даже при включённом гибридном режиме
     scanBtn.addEventListener("click", () => {
       wasAutoPaused = false;
-      requireSceneChange = false;
       scanFrame(true);
     });
 
@@ -1013,10 +1040,10 @@
       } else {
         isHybridActive = true;
         wasAutoPaused = false;
-        requireSceneChange = false;
-        lastFrameSignature = null;
-        emptySceneSignature = null;
-        scanFrame(false);
+        lastFrame = null;
+        emptyFrame = null;
+        setAutoState("👀 Положите деталь", "waiting");
+        startWatching();
       }
     });
 
