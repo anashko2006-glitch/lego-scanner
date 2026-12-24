@@ -160,7 +160,7 @@
 <body>
 
   <div class="camera-box">
-    <span class="badge" id="modeBadge">Гибридный режим склада</span>
+    <span class="badge" id="modeBadge">Гибридный режим склада <span id="remoteMark" style="display:none;" title="Пульт в чате бота включён">💻</span></span>
     <button id="bgBtn" title="Запомнить пустой фон">🎯</button>
     <button id="soundBtn" title="Звук">🔊</button>
     <video id="video" autoplay playsinline muted></video>
@@ -644,6 +644,8 @@
     }
 
     function renderAddedCard(data) {
+      addedId = addId;
+      remoteClose();
       if (window.Telegram?.WebApp?.HapticFeedback) {
         window.Telegram.WebApp.HapticFeedback.notificationOccurred("success");
       }
@@ -750,6 +752,9 @@
       }
 
       isScanning = true;
+      addedId = "";
+      lastShotImage = base64Image;
+      remoteClose();
       // Смену детали отсчитываем от этого снимка
       lastFrame = shotFrame;
       bestShot = null;
@@ -769,6 +774,7 @@
             action: "live_scan_add",
             sig: scanSig,
             image_base64: base64Image,
+            add_id: newAddId(),
             user_id: userId || "guest",
             mode: IS_CLIENT_MODE ? "client" : "admin"
           })
@@ -834,7 +840,7 @@
           ? `<img src="${esc(c.img_url)}" style="width: 56px; height: 56px; object-fit: contain; background: #fff; border-radius: 6px; flex: none;" onerror="this.style.display='none'">`
           : "";
         return `
-          <button onclick="pickCandidate(${i})" style="display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 8px 10px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
+          <button data-remote="${esc(`${c.part_number} · ${c.color_name}${shadeLabel(c.color_name)}${c.stock > 0 ? ` · есть ${c.stock}` : " · нет на складе"}`)}" onclick="pickCandidate(${i})" style="display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 8px 10px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
             ${imgHtml}
             <div style="flex: 1; min-width: 0;">
               <div style="font-weight: 800; color: #ffd60a;">${esc(c.part_number)} <span style="color: #64d2ff;">${c.score === null || c.score === undefined ? "" : pct(c.score)}</span></div>
@@ -851,11 +857,17 @@
           <div style="font-weight: 800; color: #ff9f0a; font-size: 14px;">${title}</div>
           <div style="font-size: 12px; color: #e5e5ea; margin-top: 2px;">${subtitle}</div>
           ${itemsHtml}
-          <button onclick="cancelChoice()" style="width: 100%; background: transparent; color: #8e8e93; padding: 6px; margin-top: 6px; font-size: 12px; border: none;">
+          <button data-remote="⏭ Пропустить деталь" onclick="cancelChoice()" style="width: 100%; background: transparent; color: #8e8e93; padding: 6px; margin-top: 6px; font-size: 12px; border: none;">
             Пропустить деталь
           </button>
         </div>
       `;
+    }
+
+    function candidatesRemoteText(title, subtitle) {
+      const list = lastCandidates.slice(0, 8).map((c) =>
+        `<code>${esc(c.part_number)}</code> · <b>${esc(c.color_name)}</b>${c.years ? ` · ${esc(c.years)}` : ""}\n${esc(String(c.part_name || "").slice(0, 60))}`);
+      return `<b>${esc(title)}</b>\n${esc(subtitle)}\n\n${list.join("\n")}`;
     }
 
     function showAlternatives(title, subtitle) {
@@ -865,15 +877,112 @@
         title || "🔄 Другие варианты",
         subtitle || "Выберите подходящую деталь:"
       );
+      remoteShow(candidatesRemoteText(title || "🔄 Другие варианты", subtitle || "Выберите подходящую деталь:"));
     }
 
     function altButtonHtml() {
       return `
-        <button onclick="showAlternatives()" style="width: 100%; background: #3a3a3c; color: #64d2ff; padding: 9px 12px; border-radius: 8px; margin-top: 8px; font-size: 13px; font-weight: 700; border: 1px solid #545458;">
+        <button data-remote="🔄 Другие варианты (${lastAlternatives.length})" onclick="showAlternatives()" style="width: 100%; background: #3a3a3c; color: #64d2ff; padding: 9px 12px; border-radius: 8px; margin-top: 8px; font-size: 13px; font-weight: 700; border: 1px solid #545458;">
           🔄 Другие варианты (${lastAlternatives.length})
         </button>
       `;
     }
+
+    // ===== 💻 Пульт: вопрос сканера дублируется в чат бота с кнопками, ответить можно с компьютера =====
+    let remoteOn = false;          // бот поддерживает пульт и пустил нас
+    let remoteCard = null;         // открытый вопрос: { id, buttons }
+    let remoteMsgId = 0;           // сообщение с вопросом в чате
+    let remoteQueue = Promise.resolve(); // запросы к чату — строго по очереди
+    let remoteSince = 0;
+    let remoteAbort = null;
+    let lastShotImage = "";        // снимок текущей детали
+    let addId = "";                // номер текущей попытки +1 — по нему отменяют
+    let addedId = "";              // +1, который сейчас показан на экране
+
+    function newAddId() {
+      addId = Date.now().toString(36).slice(-6) + Math.random().toString(36).slice(2, 7).padEnd(5, "0");
+      return addId;
+    }
+
+    async function remoteCall(action, extra, signal) {
+      const res = await fetch(EDGE_FUNCTION_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal,
+        body: JSON.stringify({ action, sig: scanSig, user_id: userId, ...extra })
+      });
+      return await res.json();
+    }
+
+    // Отправить в чат то, что сейчас на экране: кнопки берём прямо из карточки
+    function remoteShow(html) {
+      const buttons = Array.from(resultCard.querySelectorAll("button[data-remote]"));
+      if (!remoteOn || !buttons.length) return;
+      const card = { id: newAddId(), buttons };
+      const image = lastShotImage;
+      remoteCard = card;
+      remoteQueue = remoteQueue.then(async () => {
+        if (remoteCard !== card) return; // уже ответили на телефоне
+        const r = await remoteCall("live_scan_remote_show", {
+          card: card.id, text: html, options: buttons.map((b) => b.dataset.remote),
+          message_id: remoteMsgId, image_base64: remoteMsgId ? "" : image
+        });
+        if (r.message_id) remoteMsgId = r.message_id;
+      }).catch((e) => console.warn("remote show", e));
+    }
+
+    // Вопрос закрыт: убираем сообщение из чата (или оставляем в нём текст ошибки)
+    function remoteClose(text = "") {
+      remoteCard = null;
+      remoteQueue = remoteQueue.then(async () => {
+        if (!remoteMsgId) return;
+        const id = remoteMsgId;
+        remoteMsgId = 0;
+        await remoteCall("live_scan_remote_close", { message_id: id, text });
+      }).catch((e) => console.warn("remote close", e));
+    }
+
+    function handleRemoteEvent(ev) {
+      if (ev.type === "press" && remoteCard && ev.card === remoteCard.id) {
+        const btn = remoteCard.buttons[ev.idx];
+        remoteCard = null; // второе нажатие по тому же вопросу не сработает
+        if (btn && btn.isConnected) btn.click();
+      } else if (ev.type === "undone") {
+        playSound("undo");
+        if (ev.add !== addedId || isScanning) return; // сканер уже занят другой деталью
+        addedId = "";
+        if (lastAlternatives.length > 0) showAlternatives("↩️ Отменено (-1 шт.)", "Может, это одна из этих деталей?");
+        else resultCard.innerHTML = `<div class="status-text">↩️ Отменено с компьютера. Сканируйте дальше.</div>`;
+      }
+    }
+
+    async function remoteLoop() {
+      if (IS_CLIENT_MODE) return;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      let fails = 0;
+      while (true) {
+        userId = resolveUserId();
+        if (document.hidden || !userId) { await sleep(1000); continue; }
+        try {
+          remoteAbort = new AbortController();
+          // Первый запрос короткий по смыслу: пульт включаем сразу, не дожидаясь команд
+          const r = await remoteCall("live_scan_remote_poll", { since: remoteSince, hello: !remoteOn }, remoteAbort.signal);
+          if (r.remote !== "on") return; // старый бот или нет доступа — работаем как раньше
+          fails = 0;
+          remoteOn = true;
+          document.getElementById("remoteMark").style.display = "";
+          for (const ev of r.events || []) {
+            remoteSince = Math.max(remoteSince, Number(ev.id) || 0);
+            handleRemoteEvent(ev);
+          }
+        } catch (e) {
+          if (document.hidden) continue;
+          fails++;
+          await sleep(Math.min(30000, 2000 * fails));
+        }
+      }
+    }
+    document.addEventListener("visibilitychange", () => { if (document.hidden && remoteAbort) remoteAbort.abort(); });
 
     // Возвращает true, если автосканирование нужно поставить на паузу (ждём выбора)
     function renderScanResponse(data) {
@@ -893,6 +1002,7 @@
           window.Telegram.WebApp.HapticFeedback.notificationOccurred("warning");
         }
         renderPickCandidates(data);
+        remoteShow(candidatesRemoteText("🤔 Уточните деталь", "Нейросеть сомневается между вариантами:"));
         return pause;
       }
 
@@ -909,7 +1019,7 @@
             const colorBadge = v.color ? ` • 🎨 ${esc(v.color)}` : "";
             const commentBadge = v.comment ? ` • 💬 ${esc(v.comment)}` : " • Без пометки";
             return `
-              <button onclick="confirmVariant(${Number(v.row_num)})" style="width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 10px 12px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
+              <button data-remote="${esc(`➕ ${v.color || data.part_number}${shadeLabel(v.color)} · ${v.price} ₽ · ${v.stock} шт.${v.comment ? ` · ${v.comment}` : ""}`)}" onclick="confirmVariant(${Number(v.row_num)})" style="width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 10px 12px; border-radius: 8px; margin-top: 6px; font-size: 13px; border: 1px solid #545458;">
                 <div style="font-weight: 700; color: #ffd60a;">➕ ${esc(v.price)} ₽ (остаток: ${esc(v.stock)} шт.)${colorBadge}</div>
                 <div style="color: #d1d1d6; font-size: 12px; margin-top: 2px;">Строка №${Number(v.row_num)}${commentBadge}</div>
               </button>
@@ -922,7 +1032,7 @@
           const createButtonsHtml = (data.create_options || []).map(optColor => {
             const safeOptColor = encodeURIComponent(optColor).replace(/'/g, "%27");
             return `
-              <button onclick="createNewPartFromScan('${safeNum}', '${safeName}', '${safeOptColor}')" style="width: 100%; text-align: left; background: rgba(48, 209, 88, 0.18); color: #30d158; padding: 10px 12px; border-radius: 8px; margin-top: 6px; font-size: 13px; font-weight: 700; border: 1px solid #30d158;">
+              <button data-remote="${esc(`🆕 Создать: ${optColor}${shadeLabel(optColor)}`)}" onclick="createNewPartFromScan('${safeNum}', '${safeName}', '${safeOptColor}')" style="width: 100%; text-align: left; background: rgba(48, 209, 88, 0.18); color: #30d158; padding: 10px 12px; border-radius: 8px; margin-top: 6px; font-size: 13px; font-weight: 700; border: 1px solid #30d158;">
                 🆕 Создать на складе: ${esc(optColor)} (+1 шт.)
               </button>
             `;
@@ -935,7 +1045,7 @@
               <div style="font-size: 12px; color: #e5e5ea; margin-top: 2px;">Выберите строку для +1 шт. или создайте новую:</div>
               ${buttonsHtml}
               ${createButtonsHtml}
-              <button onclick="cancelChoice()" style="width: 100%; background: transparent; color: #8e8e93; padding: 6px; margin-top: 6px; font-size: 12px; border: none;">
+              <button data-remote="⏭ Пропустить деталь" onclick="cancelChoice()" style="width: 100%; background: transparent; color: #8e8e93; padding: 6px; margin-top: 6px; font-size: 12px; border: none;">
                 Пропустить деталь
               </button>
             </div>
@@ -963,10 +1073,10 @@
               <div class="part-color" style="font-size: 13px;">🎨 ${esc(data.color_name)}</div>
               ${data.year_released ? `<div style="font-size: 13px; color: #64d2ff; margin-top: 2px;">📅 Год выпуска: <b>${esc(data.year_released)}</b></div>` : ""}
               ${refPriceHtml}
-              <button onclick="createNewPartFromScan('${safeNum}', '${safeName}', '${safeColor}')" style="width: 100%; background: #30d158; color: #000; padding: 10px 12px; border-radius: 8px; margin-top: 8px; font-size: 14px; font-weight: 800; border: none;">
+              <button data-remote="${esc(`➕ Создать на складе: ${data.color_name}`)}" onclick="createNewPartFromScan('${safeNum}', '${safeName}', '${safeColor}')" style="width: 100%; background: #30d158; color: #000; padding: 10px 12px; border-radius: 8px; margin-top: 8px; font-size: 14px; font-weight: 800; border: none;">
                 ➕ Создать на складе (${data.ref_price_rub || 0} ₽, +1 шт.)
               </button>
-              <button onclick="cancelChoice()" style="width: 100%; background: transparent; color: #8e8e93; padding: 6px; margin-top: 4px; font-size: 12px; border: none;">
+              <button data-remote="⏭ Пропустить деталь" onclick="cancelChoice()" style="width: 100%; background: transparent; color: #8e8e93; padding: 6px; margin-top: 4px; font-size: 12px; border: none;">
                 Пропустить деталь
               </button>
             </div>
@@ -985,6 +1095,13 @@
       if (data.success && ["not_found", "choose", "client_info"].includes(data.mode) && lastAlternatives.length > 0) {
         resultCard.insertAdjacentHTML("beforeend", altButtonHtml());
       }
+      if (pause) {
+        remoteShow(`<b>${data.mode === "choose" ? "⚠️ Уточните вариант" : `🆕 Нет на складе «${esc(data.location)}»`}</b>\n\n${esc(data.part_name)}\n` +
+          `<code>${esc(data.part_number)}</code>${data.mode === "not_found" ? ` · <b>${esc(data.color_name)}</b>` : ""}${data.year_released ? ` · ${esc(data.year_released)}` : ""}` +
+          (data.mode === "not_found" && data.ref_price_rub > 0 ? `\n💵 Ориентир BL (б/у): ≈${esc(data.ref_price_rub)} ₽` : ""));
+      } else if (!data.success) {
+        remoteClose(`🤷‍♂️ ${data.error || "Не удалось распознать"}`);
+      }
       return pause;
     }
 
@@ -992,6 +1109,7 @@
     async function pickCandidate(index) {
       const c = lastCandidates[index];
       if (!c) return;
+      remoteCard = null;
       lastAlternatives = lastAlternatives.filter((a) => a.part_number !== c.part_number || a.color_name !== c.color_name);
       resultCard.innerHTML = `<div class="status-text">⏳ ${esc(c.part_number)}: проверяю склад...</div>`;
       try {
@@ -1000,6 +1118,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_resolve",
+            add_id: newAddId(),
             sig: scanSig,
             user_id: userId || "guest",
             mode: IS_CLIENT_MODE ? "client" : "admin",
@@ -1016,10 +1135,12 @@
         }
       } catch (err) {
         resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
+        remoteClose("❌ На телефоне пропала связь — проверьте, добавилась ли деталь");
       }
     }
 
     async function confirmVariant(rowNum) {
+      remoteCard = null;
       resultCard.innerHTML = `<div class="status-text">⏳ Записываю +1 шт. в строку №${rowNum}...</div>`;
       try {
         const res = await fetch(EDGE_FUNCTION_URL, {
@@ -1027,6 +1148,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_confirm_row",
+            add_id: newAddId(),
             sig: scanSig,
             row_num: rowNum,
             user_id: userId
@@ -1040,12 +1162,15 @@
         } else {
           playSound("error");
           resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${esc(data.error)}</div>`;
+          remoteClose(`❌ ${data.error || "Ошибка"}`);
         }
       } catch (err) {
         resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
+        remoteClose("❌ На телефоне пропала связь — проверьте, добавилась ли деталь");
       }
     }
     async function createNewPartFromScan(encodedNum, encodedName, encodedColor) {
+      remoteCard = null;
       const partNumber = decodeURIComponent(encodedNum);
       const partName = decodeURIComponent(encodedName);
       const colorName = decodeURIComponent(encodedColor);
@@ -1057,6 +1182,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_create_new",
+            add_id: newAddId(),
             sig: scanSig,
             user_id: userId,
             part_number: partNumber,
@@ -1072,13 +1198,16 @@
         } else {
           playSound("error");
           resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${esc(data.error || "Ошибка создания")}</div>`;
+          remoteClose(`❌ ${data.error || "Ошибка создания"}`);
         }
       } catch (err) {
         resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">Ошибка сети: ${esc(err.message)}</div>`;
+        remoteClose("❌ На телефоне пропала связь — проверьте, добавилась ли деталь");
       }
     }
 
     function cancelChoice() {
+      remoteClose();
       resultCard.innerHTML = `<div class="status-text">Деталь пропущена. Сканируйте дальше.</div>`;
       resumeAutoIfNeeded();
     }
@@ -1092,7 +1221,7 @@
         const res = await fetch(EDGE_FUNCTION_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "live_scan_undo", row_num: rowNum, user_id: userId, sig: scanSig })
+          body: JSON.stringify({ action: "live_scan_undo", row_num: rowNum, add_id: addedId, user_id: userId, sig: scanSig })
         });
         const undoData = await res.json();
         if (!undoData.success) {
@@ -1158,6 +1287,7 @@
     });
 
     startCamera();
+    remoteLoop();
   </script>
 </body>
 </html>
