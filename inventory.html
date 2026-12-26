@@ -18,6 +18,7 @@ button:disabled{opacity:.5}
 #cam{position:relative;background:#000;height:min(62vh,130vw);overflow:hidden}
 #cam video{width:100%;height:100%;object-fit:cover;display:block}
 #frame{position:absolute;left:12%;right:12%;top:50%;aspect-ratio:40/28;transform:translateY(-50%);border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
+#torch{position:absolute;right:10px;top:10px;width:48px;padding:0;font-size:22px;background:rgba(0,0,0,.45)}#torch[data-on="1"]{background:#ffd54a}
 #hint{position:absolute;left:12px;right:12px;bottom:12px;text-align:center;color:#fff;font-weight:600;text-shadow:0 1px 4px #000}
 .pad{padding:12px}
 .row{display:flex;gap:8px}.row input{flex:1;min-width:0}
@@ -42,7 +43,7 @@ details summary{padding:10px 2px;color:var(--mut);font-weight:600}
 </head>
 <body>
 <section id="scan">
-  <div id="cam"><video id="v" playsinline muted autoplay></video><div id="frame"></div><div id="hint">Включаю камеру…</div></div>
+  <div id="cam"><video id="v" playsinline muted autoplay></video><div id="frame"></div><button id="torch" hidden aria-label="Фонарик">🔦</button><div id="hint">Включаю камеру…</div></div>
   <div class="pad">
     <div class="row"><input id="num" placeholder="Или введите номер: 2555" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search"><button class="pri" id="go">Открыть</button></div>
     <div id="ask" class="note" hidden></div>
@@ -178,35 +179,67 @@ async function readFrom(src, w, h) {
 }
 
 // ---------- камера ----------
-var stream = null, scanning = false, lastRead = "", ticket = 0;
+var stream = null, scanning = false, ticket = 0;
 function hint(t) { $("hint").textContent = t; }
 async function startCam() {
-  show("scan"); $("ask").hidden = true; lastRead = ""; scanning = true; var my = ++ticket;
+  show("scan"); $("ask").hidden = true; scanning = true; var my = ++ticket;
   try {
-    if (!stream) stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    if (!stream) stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, audio: false });
     if (my !== ticket) return;
-    $("v").srcObject = stream; await $("v").play();
+    $("v").srcObject = stream; await $("v").play(); tuneCam();
   } catch (e) { console.error(e); hint("Камера недоступна"); $("photo").hidden = false; return; }
   hint(worker ? "Наведите на ярлык" : workerErr ? "Чтение не загрузилось — введите номер вручную" : "Загружаю чтение номера…");
   loop(my);
 }
 function stopCam() { scanning = false; ticket++; if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+// Дрожание рук: ~15 раз в секунду оцениваем резкость середины кадра и храним самый резкий.
+// На чтение уходит он, а не тот, что попался. Пока читается один, копится следующий.
+var shot = null, spare = null, peak = 0;
+var meter = document.createElement("canvas"); meter.width = 200; meter.height = 140;
+var meterG = meter.getContext("2d", { willReadFrequently: true });
+function sharpness(v) {
+  var w = v.videoWidth, h = v.videoHeight, side = Math.min(w, h) * 0.8, sh = side * 0.7;
+  meterG.drawImage(v, (w - side) / 2, (h - sh) / 2, side, sh, 0, 0, 200, 140);
+  var p = meterG.getImageData(0, 0, 200, 140).data, s = 0, n = 0;
+  for (var y = 1; y < 139; y += 1) for (var x = 1; x < 199; x += 1) { var i = (y * 200 + x) * 4, d = 4 * p[i + 1] - p[i - 3] - p[i + 5] - p[i - 799] - p[i + 801]; s += d * d; n++; }
+  return s / n;
+}
+function sample() {
+  var v = $("v"); if (!scanning || !worker || !v.videoWidth || document.hidden) return;
+  var q = sharpness(v), now = performance.now(); peak = Math.max(q, peak * 0.985);
+  if (shot && now - shot.at < 1000 && q <= shot.q) return;
+  var c = shot ? shot.c : spare || document.createElement("canvas"); if (!shot) spare = null;
+  var k = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight)), w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  c.getContext("2d").drawImage(v, 0, 0, w, h); shot = { c: c, q: q, at: now, from: shot ? shot.from : now };
+}
+setInterval(sample, 65);
+function tuneCam() { // непрерывный фокус и фонарик, если телефон умеет
+  try {
+    var t = stream.getVideoTracks()[0], cap = t.getCapabilities ? t.getCapabilities() : {};
+    if (cap.focusMode && cap.focusMode.indexOf("continuous") >= 0) t.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(function () {});
+    $("torch").hidden = !cap.torch; $("torch").dataset.on = "";
+    $("torch").onclick = function () { var on = !$("torch").dataset.on; t.applyConstraints({ advanced: [{ torch: on }] }).then(function () { $("torch").dataset.on = on ? "1" : ""; }).catch(function () {}); };
+  } catch (e) { console.error(e); }
+}
 async function loop(my) {
-  var c = document.createElement("canvas"), v = $("v");
+  var reads = []; shot = null; peak = 0;
   while (scanning && my === ticket) {
-    await new Promise(function (r) { setTimeout(r, 120); });
-    if (!worker || !v.videoWidth || document.hidden || document.activeElement === $("num")) continue;
-    var k = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
-    c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
-    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-    var r = null;
-    try { r = await readFrom(c, c.width, c.height); } catch (e) { console.error(e); }
+    await new Promise(function (r) { setTimeout(r, 40); });
+    if (!shot || document.activeElement === $("num")) continue;
+    var age = performance.now() - shot.from; // копим 0,3 с; если всё смазано — ждём резкий до 1,2 с
+    if (age < 300 || (age < 1200 && shot.q < peak * 0.45)) continue;
+    var f = shot, r = null; shot = null;
+    try { r = await readFrom(f.c, f.c.width, f.c.height); } catch (e) { console.error(e); }
+    spare = f.c;
     if (!scanning || my !== ticket) return;
     if (document.activeElement === $("num")) continue; // человек вводит номер сам
-    if (!r) { hint("Наведите на ярлык, без бликов"); lastRead = ""; continue; }
-    // уверенно — сразу; иначе номер должен прочитаться одинаково два кадра подряд
-    if (r.sure || (r.conf >= 55 && r.num === lastRead)) { if (await open(r.num, r)) return; lastRead = ""; continue; }
-    lastRead = r.num; hint("Похоже на " + r.num + " — держите ровно");
+    reads.push(r ? r.num : ""); if (reads.length > 6) reads.shift();
+    if (!r) { hint("Наведите на ярлык, без бликов"); continue; }
+    // уверенно — сразу; иначе тот же номер должен прочитаться дважды за последние 6 попыток
+    var same = reads.filter(function (x) { return x === r.num; }).length;
+    if (r.sure || (same >= 2 && r.conf >= 45 && r.num.length >= 4)) { if (await open(r.num, r)) return; reads = []; shot = null; continue; }
+    hint("Похоже на " + r.num + ", проверяю…");
   }
 }
 
