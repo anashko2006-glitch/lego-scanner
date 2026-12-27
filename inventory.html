@@ -297,6 +297,7 @@ function group(L, title, rows, opened) {
   if (!rows.length) return; var g = el("details"); g.open = opened; g.appendChild(el("summary", "", title + ": " + rows.length)); rows.forEach(function (r) { g.appendChild(item(r)); }); L.appendChild(g);
 }
 function item(r) {
+  if (/^\s*основной( склад)?\s*$/i.test(r.place)) r.place = ""; // страница и так только про основной склад
   var c = el("div", "it"), im = el("img", "pic"), i = 0; im.alt = ""; im.loading = "lazy";
   im.onerror = function () { i++; if (r.img[i]) im.src = r.img[i]; else { im.onerror = null; im.style.visibility = "hidden"; } }; im.src = r.img[0]; c.appendChild(im);
   var f = el("div", "inf"), own = r.num.split(",")[0].trim().toLowerCase() === D.num;
