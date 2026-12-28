@@ -167,6 +167,13 @@
     .ci .shade small { color: #aeaeb2; font-weight: 400; font-size: 13px; }
     .ci button:disabled { opacity: 0.45; }
     .link-btn { background: #3a3a3c; color: #64d2ff; font-size: 14px; padding: 11px; flex: none; margin-top: 6px; }
+    .two { display: flex; gap: 8px; margin-top: 10px; }
+    .two button { padding: 12px 4px; font-size: 14px; border-radius: 10px; }
+    .btn-def { background: #5a1d1a; color: #fff; border: 1px solid #ff453a; }
+    .btn-gray { background: #3a3a3c; color: #fff; }
+    .reasons { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; margin-top: 4px; }
+    .reasons button { padding: 15px 2px; font-size: 14px; border-radius: 10px; background: #48484a; color: #fff; }
+    .reasons .back { background: transparent; border: 1px solid #636366; color: #d1d1d6; }
     #clientMsg { font-size: 13px; color: #ff9f0a; }
     #clientMsg:empty { display: none; }
     #cartBar { flex: none; background: #2c2c2e; color: #fff; font-size: 15px; padding: 12px; }
@@ -668,6 +675,7 @@
 
     function renderAddedCard(data) {
       addedId = addId;
+      addedPart = { ...data, add_id: addId, image: lastShotImage };
       remoteClose();
       if (window.Telegram?.WebApp?.HapticFeedback) {
         window.Telegram.WebApp.HapticFeedback.notificationOccurred("success");
@@ -687,10 +695,95 @@
         <div class="part-stock" style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #3a3a3c; font-size: 15px; color: #30d158; font-weight: 600;">
           📦 ${esc(locName)}: ${stockChangeText} (${esc(data.price)} ₽)
         </div>
-        <button onclick="undoScan(this, ${Number(data.row_num)})" style="margin-top: 10px; width: 100%; background: #ff453a; color: white; padding: 10px; border-radius: 8px; font-size: 14px; font-weight: 700; border: none;">
-          ❌ Ошибка (Отменить +1)
-        </button>
+        ${data.defect ? `<div style="font-size: 13px; color: #ff6961; font-weight: 600;">🟥 Это строка с дефектом: ${esc(data.defect)}</div>` : ""}
+        <div class="two">
+          <button class="btn-def" onclick="askDefect()">🟥 С дефектом</button>
+          <button class="btn-gray" onclick="undoScan(this, ${Number(data.row_num)})">↩️ Отменить +1</button>
+        </div>
       `;
+    }
+
+    // ===== 🟥 Деталь с дефектом: +1 уже записан, штуку переносим в строку с этим дефектом =====
+    let addedPart = null;     // последний +1: ответ бота, номер скана и снимок
+    const DEFECT_BUTTONS = [["worn", "Потёртости"], ["scratch", "Царапины"], ["dent", "Вмятины"], ["chip", "Скол"], ["crack", "Трещина"],
+      ["bite", "Погрызена"], ["fade", "Выгорела"], ["print", "Принт стёрт"]];
+
+    function partLineHtml(p) {
+      return `<b style="color:#ffd60a;">${esc(p.part_number)}</b> · <b>${esc(p.color_name)}</b>`;
+    }
+
+    function askDefect() {
+      const p = addedPart;
+      if (!p) return;
+      pauseAutoForChoice();
+      resultCard.innerHTML = `
+        <div style="font-size:15px;">${partLineHtml(p)} — <b>какой дефект?</b></div>
+        <div class="reasons">
+          ${DEFECT_BUTTONS.map(([key, text]) => `<button onclick="saveDefect('${key}')">${text}</button>`).join("")}
+          <button class="back" onclick="defectBackToCard()">← Целая</button>
+        </div>`;
+    }
+
+    // Передумали: возвращаем карточку «+1» как была
+    function defectBackToCard() {
+      addId = addedPart.add_id;
+      lastShotImage = addedPart.image;
+      renderAddedCard(addedPart);
+      resumeAutoIfNeeded();
+    }
+
+    // Пока бот записывает (новая строка — до полуминуты), можно сканировать дальше: чужую карточку ответ не затрёт
+    async function saveDefect(key) {
+      const p = addedPart, id = newAddId();
+      addId = addedId = p.add_id;
+      resultCard.innerHTML = `<div class="status-text" id="def-${id}">⏳ ${esc(p.part_number)}: записываю дефект.<br>Если такой строки ещё нет, это займёт до полуминуты. Можно сканировать дальше.</div>`;
+      const mine = document.getElementById(`def-${id}`);
+      resumeAutoIfNeeded();
+      let r;
+      try {
+        r = await remoteCall("live_scan_defect", { row_num: p.row_num, add_id: p.add_id, defect_id: id, reason: key, created: !!p.created, image_base64: p.image });
+      } catch (err) {
+        r = { error: "Нет связи. Проверьте карточку детали в чате." };
+      }
+      if (!r.success) playSound("error");
+      if (!mine.isConnected || isScanning) return;
+      if (!r.success) {
+        resultCard.innerHTML = `<div class="status-text" style="color:#ff453a;">❌ ${esc(p.part_number)}: ${esc(r.error || "Дефект не записан")}</div>`;
+        return;
+      }
+      playSound("added");
+      addedId = id;
+      defectPart = { p, id };
+      resultCard.innerHTML = `
+        <div style="font-size:15px;">${partLineHtml(p)}</div>
+        <div style="color:#ff6961; font-weight:700; font-size:16px;">🟥 С дефектом: ${esc(r.reason)}</div>
+        <div style="font-size:14px; color:#d1d1d6; line-height:1.45;">
+          Дефектных: ${esc(r.old_stock)} → <b>${esc(r.new_stock)} шт.</b> · ${esc(r.price)} ₽
+          ${r.good_stock === null || r.good_stock === undefined ? "" : `<br>Целых осталось: ${esc(r.good_stock)} шт. · ${esc(r.good_price)} ₽`}
+        </div>
+        <div style="font-size:12px; color:#8e8e93;">${r.samples ? `📚 Снимок сохранён: ${esc(r.samples)}-й из 1000` : "📚 Снимок не сохранился, на склад это не влияет"}</div>
+        <div class="two"><button class="btn-gray" onclick="undoDefect(this)">↩️ Вернуть в целые</button></div>`;
+    }
+
+    let defectPart = null;
+    async function undoDefect(btn) {
+      const { p, id } = defectPart;
+      btn.disabled = true;
+      btn.textContent = "⏳ Возвращаю...";
+      const back = newAddId();
+      let r;
+      try { r = await remoteCall("live_scan_defect_back", { defect_id: id, add_id: back }); } catch (e) { r = { error: "Нет связи" }; }
+      if (!r.success) playSound("error");
+      if (!btn.isConnected || isScanning) return;
+      if (!r.success) {
+        btn.disabled = false;
+        btn.textContent = "❌ " + (r.error || "Не получилось");
+        return;
+      }
+      playSound("undo");
+      addId = back;
+      lastShotImage = p.image;
+      renderAddedCard({ ...p, new_stock: r.new_stock, old_stock: Math.max(0, r.new_stock - 1), price: r.price, defect: r.defect });
     }
 
     // ===== 🛍️ Покупатель: корзина и вишлист прямо из сканера =====
