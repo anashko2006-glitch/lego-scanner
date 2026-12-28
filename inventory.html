@@ -48,7 +48,7 @@ details summary{padding:10px 2px;color:var(--mut);font-weight:600}
     <div class="row"><input id="num" placeholder="Или введите номер: 2555" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search"><button class="pri" id="go">Открыть</button></div>
     <div id="ask" class="note" hidden></div>
     <div id="scanErr" class="note" hidden></div>
-    <p class="sub">Наведите камеру на ярлык пакета. Считается только основной склад. <span style="opacity:.6">Версия 28.12</span></p>
+    <p class="sub">Наведите камеру на ярлык пакета. Считается только основной склад. <span style="opacity:.6">Версия 28.12-2</span></p>
     <button id="photo" style="width:100%" hidden>📷 Сфотографировать ярлык</button>
     <input id="file" type="file" accept="image/*" capture="environment" hidden>
   </div>
@@ -171,6 +171,9 @@ function hint(t) { $("hint").textContent = t; }
 async function startCam() {
   show("scan"); $("ask").hidden = true; scanning = true; var my = ++ticket;
   try {
+    clearTimeout(idle);
+    if (stream && !stream.getVideoTracks().some(function (x) { return x.readyState === "live"; })) stream = null;
+    if (stream) stream.getVideoTracks().forEach(function (x) { x.enabled = true; }); // камера была на паузе — разрешение снова не нужно
     if (!stream) stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, audio: false });
     if (my !== ticket) return;
     $("v").srcObject = stream; await $("v").play(); tuneCam();
@@ -178,7 +181,13 @@ async function startCam() {
   hint("Наведите на ярлык");
   loop(my);
 }
-function stopCam() { scanning = false; ticket++; if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } }
+var idle = 0, lastNum = "", torchWanted = false;
+function pauseCam() { // пока открыта ячейка: камеру не выключаем, иначе Telegram каждый раз спрашивает разрешение
+  scanning = false; ticket++; if (!stream) return;
+  torchWanted = !!$("torch").dataset.on; if (torchWanted) $("torch").onclick(); // включим снова на следующей ячейке
+  $("v").pause(); stream.getVideoTracks().forEach(function (x) { x.enabled = false; });
+  clearTimeout(idle); idle = setTimeout(function () { if (!scanning && stream) { stream.getTracks().forEach(function (x) { x.stop(); }); stream = null; } }, 600000); // 10 минут без дела — выключаем совсем
+}
 // Каждый кадр читается сразу (доли секунды). Смазанные кадры сеть тоже понимает, но с меньшей уверенностью,
 // поэтому номер открываем, когда несколько кадров за последние 5 секунд сошлись на одном и том же.
 var shotA = document.createElement("canvas"), shotB = document.createElement("canvas"), votes = [], refused = {};
@@ -216,10 +225,12 @@ function tuneCam() { // непрерывный фокус и фонарик, е�
     if (cap.focusMode && cap.focusMode.indexOf("continuous") >= 0) t.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(function () {});
     $("torch").hidden = !cap.torch; $("torch").dataset.on = "";
     $("torch").onclick = function () { var on = !$("torch").dataset.on; t.applyConstraints({ advanced: [{ torch: on }] }).then(function () { $("torch").dataset.on = on ? "1" : ""; }).catch(function () {}); };
+    if (torchWanted && cap.torch) { torchWanted = false; $("torch").onclick(); }
   } catch (e) { console.error(e); }
 }
 async function loop(my) {
-  votes = []; refused = {}; lastK = null; var miss = 0;
+  votes = []; refused = {}; lastK = null; if (lastNum) refused[lastNum] = performance.now() + 4000; // тот же пакет ещё в кадре — не открывать его сразу снова
+  var miss = 0;
   while (scanning && my === ticket) {
     await new Promise(function (r) { setTimeout(r, 15); });
     var v = $("v"), now = performance.now();
@@ -274,7 +285,7 @@ async function open(num, read) {
 }
 function total() { return D.rows.concat(D.prints).reduce(function (s, r) { return s + r.stock; }, 0); }
 function render(d, note) {
-  stopCam(); D = d; edits = {}; show("cell");
+  pauseCam(); lastNum = d.num; D = d; edits = {}; show("cell");
   $("cNum").textContent = d.num; $("cName").textContent = d.name;
   $("cSub").textContent = (d.category ? d.category + " · " : "") + "числится " + total() + " шт. · " + (d.last ? "проверка " + new Date(d.last).toLocaleDateString("ru-RU") : "ещё не проверялась");
   warn("cNote", note || (d.rows.concat(d.prints).some(function (r) { return r.orders.length; }) ? "Часть деталей в заказах. Если заказ уже собран, но не списан, в пакете их нет, а в числе они есть." : ""));
