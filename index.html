@@ -24,6 +24,7 @@
       align-items: center;
       justify-content: center;
       overflow: hidden;
+      min-height: 250px; /* прицел виден целиком на любом телефоне */
     }
     video {
       width: 100%;
@@ -65,7 +66,9 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
+      min-height: 0;
     }
+    .controls { flex-shrink: 0; }
     .result-card {
       background: #2c2c2e;
       border-radius: 12px;
@@ -151,6 +154,22 @@
     #bgBtn.active {
       background: #30d158;
     }
+    .ci { background: #3a3a3c; border-radius: 10px; padding: 10px; margin-top: 6px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+    .ci-price { font-size: 17px; font-weight: 800; color: #ffd60a; }
+    .ci-row { display: flex; align-items: center; gap: 10px; }
+    .ci-row > span { min-width: 56px; text-align: center; font-weight: 700; font-size: 16px; }
+    .ci button { padding: 11px 10px; font-size: 15px; border-radius: 10px; }
+    .ci .step { flex: none; width: 44px; height: 44px; padding: 0; font-size: 22px; background: #545458; color: #fff; }
+    .ci .main { background: #30d158; color: #000; }
+    .ci .wish { background: #ffd60a; color: #000; }
+    .ci .plain { background: transparent; color: #aeaeb2; font-size: 13px; padding: 6px; }
+    .ci .shade { text-align: left; background: #2c2c2e; color: #fff; border: 1px solid #636366; line-height: 1.35; }
+    .ci .shade small { color: #aeaeb2; font-weight: 400; font-size: 13px; }
+    .ci button:disabled { opacity: 0.45; }
+    .link-btn { background: #3a3a3c; color: #64d2ff; font-size: 14px; padding: 11px; flex: none; margin-top: 6px; }
+    #clientMsg { font-size: 13px; color: #ff9f0a; }
+    #clientMsg:empty { display: none; }
+    #cartBar { flex: none; background: #2c2c2e; color: #fff; font-size: 15px; padding: 12px; }
     #autoBtn.waiting {
       background: #ffd60a;
       color: #000;
@@ -171,6 +190,8 @@
     <div class="result-card" id="resultCard">
       <div class="status-text">Наведите прицел на деталь и нажмите «Распознать» или включите «Гибрид»</div>
     </div>
+
+    <button id="cartBar" style="display:none;" onclick="openCartInChat()"></button>
 
     <div class="controls">
       <button id="scanBtn">📷 Распознать</button>
@@ -588,6 +609,8 @@
       const samePart = !!lastFrame && !empty && emptySeen < EMPTY_SHORT && !isDifferentScene(lastFrame, f, MAX_SHIFT);
       if (samePart) lastFrame = f;
 
+      // Покупатель крутил количество, но деталь уже убрал — ждать больше нечего
+      if (clientHold && wasAutoPaused && emptySeen >= EMPTY_LONG) releaseClient();
       if (isScanning || wasAutoPaused) return;
 
       // Отсчёт начинаем заново, когда в прицеле появилось что-то новое
@@ -670,70 +693,204 @@
       `;
     }
 
+    // ===== 🛍️ Покупатель: корзина и вишлист прямо из сканера =====
+    let clientData = null;    // что сейчас на карточке
+    let clientColor = "";     // выбранный оттенок (старый / новый серый, коричневый)
+    let clientHold = false;   // покупатель что-то выбирает — «Гибрид» ждёт
+    let clientBusy = false;
+
+    const rub = (n) => Math.round(Number(n) || 0).toLocaleString("ru-RU") + "\u00a0₽";
+
+    function holdClient() {
+      if (!isHybridActive || wasAutoPaused) return;
+      clientHold = true;
+      emptySeen = 0; // убрал деталь из прицела — значит, закончил с ней
+      pauseAutoForChoice();
+    }
+    function releaseClient() {
+      clientHold = false;
+      resumeAutoIfNeeded();
+    }
+
+    function updateCartBar(cart) {
+      const bar = document.getElementById("cartBar");
+      if (!cart) return;
+      bar.style.display = cart.count > 0 ? "" : "none";
+      bar.textContent = `🛍️ Корзина: ${cart.count} поз. · ${rub(cart.sum)} ›`;
+    }
+
+    // Возвращает true, если ждём ответа про оттенок
     function renderClientCard(data) {
-      if (window.Telegram?.WebApp?.HapticFeedback) {
-        window.Telegram.WebApp.HapticFeedback.notificationOccurred("success");
-      }
+      clientData = data;
+      clientColor = "";
+      window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred("success");
+      updateCartBar(data.cart);
+      (data.items || []).forEach((it) => { it.n = 1; });
+      data.wishN = 1;
+      drawClientCard();
+      if ((data.shades || []).length > 1) { holdClient(); return true; }
+      return false;
+    }
 
-      const items = Array.isArray(data.items) ? data.items : [];
-      let stockBlockHtml = "";
+    function clientItems() {
+      const items = clientData.items || [];
+      return clientColor ? items.filter((it) => it.color === clientColor) : items;
+    }
 
-      if (items.length === 0) {
-        stockBlockHtml = `
-          <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #3a3a3c; font-size: 14px; color: #ff453a; font-weight: 600;">
-            🔴 Нет в наличии в каталоге склада
-          </div>
-        `;
-      } else if (items.length === 1) {
-        const it = items[0];
-        const inStock = it.stock > 0;
-        const stockColor = inStock ? "#30d158" : "#ff453a";
-        const stockLabel = inStock ? `В наличии: ${esc(it.stock)} шт.` : "Нет в наличии (0 шт.)";
-        const commentHtml = it.comment
-          ? `<div style="font-size: 12px; color: #d1d1d6; margin-top: 4px;">💬 ${esc(it.comment)}</div>`
-          : "";
+    function drawClientCard(msg = "") {
+      const d = clientData;
+      const scroll = d.drawn ? resultCard.scrollTop : 0;
+      d.drawn = true;
+      const asking = (d.shades || []).length > 1 && !clientColor;
+      const color = clientColor || d.color_name;
+      const years = clientColor ? (d.shades.find((x) => x.color === clientColor) || {}).years : d.year_released;
+      const items = clientItems();
+      let body = "";
 
-        stockBlockHtml = `
-          <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #3a3a3c;">
-            <div style="font-size: 16px; font-weight: 800; color: #ffd60a;">
-              💰 ${esc(it.price)} ₽ <span style="color: ${stockColor}; font-size: 14px; font-weight: 700;">• ${stockLabel}</span>
-            </div>
-            ${commentHtml}
-          </div>
-        `;
+      if (asking) {
+        const brown = d.shades.some((x) => x.color === "Brown");
+        body = `<div class="ci">
+          <div><b>${brown ? "Какой у вас коричневый?" : "Какой у вас серый?"}</b><br><span style="color:#d1d1d6; font-size:13px;">${brown ? "Старый — желтоватый, новый — с красным оттенком." : "Старый — тёплый, желтоватый, новый — холодный, с голубым оттенком."} Сравните с деталью, год которой знаете.</span></div>
+          ${d.shades.map((x, i) => {
+            const its = (d.items || []).filter((it) => it.color === x.color && it.stock > 0);
+            const have = its.reduce((a, it) => a + it.stock, 0);
+            return `<button class="shade" onclick="pickShade(${i})">${shadeLabel(x.color).includes("старый") ? "Старый" : "Новый"} · ${esc(x.color)}<br>
+              <small>${x.years ? esc(x.years) + " · " : ""}${have ? `есть ${have} шт. · ${its.length > 1 ? "от " : ""}${rub(Math.min(...its.map((it) => it.price)))}` : "сейчас нет"}</small></button>`;
+          }).join("")}
+        </div>`;
       } else {
-        const rowsHtml = items.map(it => {
-          const inStock = it.stock > 0;
-          const stockColor = inStock ? "#30d158" : "#ff453a";
-          const stockLabel = inStock ? `${esc(it.stock)} шт.` : "0 шт.";
-          const commentBadge = it.comment ? ` • 💬 ${esc(it.comment)}` : "";
-          // Если позиции разных цветов (пары серых/коричневых) — подписываем цвет
-          const colorsDiffer = new Set(items.map(x => x.color)).size > 1;
-          const colorBadge = colorsDiffer && it.color ? `<span style="color:#fff; font-weight:700;">🎨 ${esc(it.color)} • </span>` : "";
-          return `
-            <div style="background: #3a3a3c; padding: 8px 10px; border-radius: 8px; margin-top: 6px; font-size: 13px;">
-              ${colorBadge}<span style="font-weight: 800; color: #ffd60a;">💰 ${esc(it.price)} ₽</span>
-              <span style="color: ${stockColor}; font-weight: 700;"> • 📦 ${stockLabel}</span>
-              <span style="color: #d1d1d6; font-size: 12px;">${commentBadge}</span>
-            </div>
-          `;
+        const have = items.filter((it) => it.stock > 0);
+        body = have.map((it) => {
+          const i = d.items.indexOf(it);
+          const left = it.stock - it.in_cart;
+          const banner = it.state === "defect" ? `<div style="color:#ff6961; font-weight:700;">🟥 С дефектом: ${esc(it.comment)}</div>`
+            : it.state === "new" ? `<div style="color:#30d158; font-weight:700;">🟩 Новая деталь</div>`
+            : it.comment ? `<div style="color:#d1d1d6; font-size:13px;">💬 ${esc(it.comment)}</div>` : "";
+          return `<div class="ci">
+            <div><span class="ci-price">${rub(it.price)}</span> <span style="color:#30d158; font-weight:700;">· в наличии ${it.stock} шт.</span></div>
+            ${banner}
+            ${it.in_cart > 0 ? `<div class="ci-row" style="justify-content: space-between;"><b style="color:#30d158;">✅ В корзине: ${it.in_cart} шт.</b><button class="plain" style="flex:none;" onclick="setCart(${i}, 0)">Убрать</button></div>` : ""}
+            ${!d.can_order ? "" : left > 0 ? `<div class="ci-row">
+                <button class="step" aria-label="Меньше" onclick="stepItem(${i}, -1)" ${it.n <= 1 ? "disabled" : ""}>−</button>
+                <span>${it.n} шт.</span>
+                <button class="step" aria-label="Больше" onclick="stepItem(${i}, 1)">+</button>
+                <button class="main" onclick="setCart(${i}, ${it.in_cart + it.n})">${it.in_cart > 0 ? "Ещё" : "В\u00a0корзину"} ·\u00a0${rub(it.n * it.price)}</button>
+              </div>` : `<div style="color:#d1d1d6; font-size:13px;">Вы забрали всё, что есть.</div>`}
+          </div>`;
         }).join("");
+        if (!have.length) body = `<div class="ci"><b style="color:#ff6961;">Сейчас нет в наличии</b></div>`;
 
-        stockBlockHtml = `
-          <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #3a3a3c;">
-            <div style="font-size: 12px; color: #8e8e93;">Найдено позиций: ${items.length}</div>
-            ${rowsHtml}
-          </div>
-        `;
+        // Вишлист: детали нет или нужно больше, чем есть
+        const wish = (d.wishes || []).find((w) => w.color === color);
+        const short = !have.length || have.some((it) => it.more || it.in_cart >= it.stock);
+        if (d.can_order && wish && (short || wish.qty > 0)) {
+          body += wish.qty > 0
+            ? `<div class="ci"><div class="ci-row" style="justify-content: space-between;"><b style="color:#ffd60a;">⭐️ В вишлисте: ${wish.qty} шт.</b><button class="plain" style="flex:none;" onclick="setWish(0)">Убрать</button></div></div>`
+            : `<div class="ci"><div style="color:#d1d1d6; font-size:13px;">${have.length ? "Нужно больше? Добавьте остальное в вишлист" : "Добавьте в вишлист"} — Кубист напишет, когда деталь появится.</div>
+                <div class="ci-row">
+                  <button class="step" aria-label="Меньше" onclick="stepWish(-1)" ${d.wishN <= 1 ? "disabled" : ""}>−</button>
+                  <span>${d.wishN} шт.</span>
+                  <button class="step" aria-label="Больше" onclick="stepWish(1)" ${d.wishN >= 200 ? "disabled" : ""}>+</button>
+                  <button class="wish" onclick="setWish(${d.wishN})">⭐️ В вишлист</button>
+                </div></div>`;
+        }
+        if (!d.can_order) body += `<div style="font-size:13px; color:#aeaeb2; margin-top:6px;">Чтобы заказывать прямо отсюда, отправьте боту /start и откройте сканер заново.</div>`;
       }
 
       resultCard.innerHTML = `
-        <div class="part-num">🔢 ${esc(data.part_number)}</div>
-        <div class="part-name">🧩 ${esc(data.part_name)}</div>
-        <div class="part-color">🎨 Цвет: ${esc(data.color_name)}</div>
-        ${data.year_released ? `<div style="font-size: 13px; color: #ffd60a; font-weight: 600;">📅 Год выпуска: ${esc(data.year_released)}</div>` : ""}
-        ${stockBlockHtml}
+        <div class="part-name" style="font-weight:700;">${esc(d.part_name)}</div>
+        <div style="font-size:14px;"><span style="color:#ffd60a; font-weight:700;">${esc(d.part_number)}</span>${asking ? "" : ` · <b>${esc(color)}</b>${shadeLabel(color)}${years ? ` · ${esc(years)}` : ""}`}</div>
+        ${body}
+        <div id="clientMsg" aria-live="polite">${esc(msg)}</div>
+        ${!asking && d.can_order ? `<button class="link-btn" onclick="openPartInChat()">💬 Открыть в чате: наборы, похожие, фото</button>` : ""}
+        ${lastAlternatives.length > 0 ? altButtonHtml() : ""}
       `;
+      resultCard.scrollTop = scroll;
+    }
+
+    function pickShade(i) {
+      clientColor = clientData.shades[i].color;
+      drawClientCard();
+      releaseClient();
+    }
+    function stepItem(i, d) {
+      const it = clientData.items[i];
+      const left = it.stock - it.in_cart;
+      if (d > 0 && it.n >= left) it.more = true; // нужно больше, чем есть, — предложим вишлист
+      it.n = Math.max(1, Math.min(left, it.n + d));
+      holdClient();
+      drawClientCard(it.more && d > 0 ? `Больше нет: свободно ${left} шт.` : "");
+    }
+    function stepWish(d) {
+      clientData.wishN = Math.max(1, Math.min(200, clientData.wishN + d));
+      holdClient();
+      drawClientCard();
+    }
+
+    // Действие покупателя: одно за раз; если за это время на экране уже другая деталь — её карточку не трогаем
+    async function clientAction(action, extra, done) {
+      if (clientBusy) return;
+      clientBusy = true;
+      const d = clientData;
+      resultCard.querySelectorAll(".ci button, .link-btn").forEach((b) => { b.disabled = true; });
+      let msg = "";
+      try {
+        const r = await remoteCall(action, extra);
+        if (r.need_name) {
+          playSound("choose");
+          if (clientData === d) {
+            clientData = null;
+            resultCard.innerHTML = `<div class="ci"><b>✍️ Осталось представиться</b><div style="color:#d1d1d6;">Напишите боту имя и фамилию — деталь добавится сама. Можно сначала отсканировать остальные.</div>
+              <button class="main" onclick="closeScanner()">Перейти в чат</button></div>`;
+          }
+          releaseClient();
+          return;
+        }
+        if (r.success) { msg = done(r) || ""; if (r.cart) updateCartBar(r.cart); }
+        else { msg = r.error || "Не получилось. Попробуйте ещё раз."; playSound("error"); }
+      } catch (e) {
+        msg = "Нет связи. Проверьте интернет и нажмите ещё раз.";
+        playSound("error");
+      } finally {
+        clientBusy = false;
+      }
+      if (clientData === d && d) drawClientCard(msg);
+    }
+    function setCart(i, qty) {
+      const it = clientData.items[i], w = (clientData.wishes || []).find((x) => x.color === it.color);
+      clientAction("live_scan_client_cart", { row_num: it.row_num, qty }, (r) => {
+        const added = r.qty - it.in_cart;
+        if (added > 0 && w) w.qty = Math.max(0, w.qty - added); // купленное уходит из вишлиста
+        it.in_cart = r.qty;
+        it.stock = r.free;
+        it.n = 1;
+        playSound(added > 0 ? "added" : "undo");
+        releaseClient();
+        return r.capped ? (r.qty > 0 ? `Больше нет: в корзине ${r.qty} шт.` : "Деталь только что забрали другие покупатели.") : "";
+      });
+    }
+    function setWish(qty) {
+      const w = clientData.wishes.find((x) => x.color === (clientColor || clientData.color_name));
+      clientAction("live_scan_client_wish", { part_number: clientData.part_number, color_name: w.color, qty }, (r) => {
+        w.qty = r.qty;
+        playSound(r.qty > 0 ? "added" : "undo");
+        releaseClient();
+      });
+    }
+    function closeScanner() { window.Telegram?.WebApp?.close?.(); }
+    function openPartInChat() {
+      clientAction("live_scan_client_open", { part_number: clientData.part_number, color_name: clientColor || clientData.color_name }, () => { closeScanner(); return "Карточка — в чате бота."; });
+    }
+    async function openCartInChat() {
+      const bar = document.getElementById("cartBar"), text = bar.textContent;
+      bar.disabled = true;
+      bar.textContent = "⏳ Открываю корзину в чате...";
+      try {
+        const r = await remoteCall("live_scan_client_view_cart", {});
+        if (r.success) closeScanner();
+      } catch (e) { playSound("error"); }
+      bar.disabled = false;
+      bar.textContent = text;
     }
 
     async function scanFrame(isManual = false, readyImage = null) {
@@ -753,6 +910,7 @@
 
       isScanning = true;
       addedId = "";
+      clientHold = false;
       lastShotImage = base64Image;
       remoteClose();
       // Смену детали отсчитываем от этого снимка
@@ -1007,7 +1165,7 @@
       }
 
         if (data.success && data.mode === "client_info") {
-          renderClientCard(data);
+          pause = renderClientCard(data);
         } else if (data.success && data.mode === "choose") {
           pause = true;
           pauseAutoForChoice();
@@ -1088,14 +1246,14 @@
         }
 
       // Проценты уверенности сверху любой карточки
-      if (data.score_info && data.success) {
+      if (data.score_info && data.success && !IS_CLIENT_MODE) {
         resultCard.insertAdjacentHTML("afterbegin", scoreBadgeHtml(data.score_info));
       }
       // «Нет на складе», «Уточните строку», клиентская карточка — кнопка «Другие варианты»
-      if (data.success && ["not_found", "choose", "client_info"].includes(data.mode) && lastAlternatives.length > 0) {
+      if (data.success && ["not_found", "choose"].includes(data.mode) && lastAlternatives.length > 0) {
         resultCard.insertAdjacentHTML("beforeend", altButtonHtml());
       }
-      if (pause) {
+      if (pause && data.mode !== "client_info") {
         remoteShow(`<b>${data.mode === "choose" ? "⚠️ Уточните вариант" : `🆕 Нет на складе «${esc(data.location)}»`}</b>\n\n${esc(data.part_name)}\n` +
           `<code>${esc(data.part_number)}</code>${data.mode === "not_found" ? ` · <b>${esc(data.color_name)}</b>` : ""}${data.year_released ? ` · ${esc(data.year_released)}` : ""}` +
           (data.mode === "not_found" && data.ref_price_rub > 0 ? `\n💵 Ориентир BL (б/у): ≈${esc(data.ref_price_rub)} ₽` : ""));
