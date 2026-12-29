@@ -704,6 +704,7 @@
     }
 
     // ===== 🟥 Деталь с дефектом: +1 уже записан, штуку переносим в строку с этим дефектом =====
+    let shotPicked = false;   // номер детали на этом снимке выбрал человек, а не нейросеть
     let addedPart = null;     // последний +1: ответ бота, номер скана и снимок
     const DEFECT_BUTTONS = [["worn", "Потёртости"], ["scratch", "Царапины"], ["dent", "Вмятины"], ["chip", "Скол"], ["crack", "Трещина"],
       ["bite", "Погрызена"], ["fade", "Выгорела"], ["print", "Принт стёрт"]];
@@ -761,7 +762,7 @@
           Дефектных: ${esc(r.old_stock)} → <b>${esc(r.new_stock)} шт.</b> · ${esc(r.price)} ₽
           ${r.good_stock === null || r.good_stock === undefined ? "" : `<br>Целых осталось: ${esc(r.good_stock)} шт. · ${esc(r.good_price)} ₽`}
         </div>
-        <div style="font-size:12px; color:#8e8e93;">${r.samples ? `📚 Снимок сохранён: ${esc(r.samples)}-й из 1000` : "📚 Снимок не сохранился, на склад это не влияет"}</div>
+        <div style="font-size:12px; color:#8e8e93;">${r.samples ? `📚 Снимок сохранён${r.in_r2 ? " в Cloudflare" : ""}: ${esc(r.samples)}-й из 1000` : "📚 Снимок не сохранился, на склад это не влияет"}</div>
         <div class="two"><button class="btn-gray" onclick="undoDefect(this)">↩️ Вернуть в целые</button></div>`;
     }
 
@@ -1004,6 +1005,7 @@
       isScanning = true;
       addedId = "";
       clientHold = false;
+      shotPicked = false;
       lastShotImage = base64Image;
       remoteClose();
       // Смену детали отсчитываем от этого снимка
@@ -1360,6 +1362,7 @@
     async function pickCandidate(index) {
       const c = lastCandidates[index];
       if (!c) return;
+      shotPicked = true;
       remoteCard = null;
       lastAlternatives = lastAlternatives.filter((a) => a.part_number !== c.part_number || a.color_name !== c.color_name);
       resultCard.innerHTML = `<div class="status-text">⏳ ${esc(c.part_number)}: проверяю склад...</div>`;
@@ -1369,6 +1372,8 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_resolve",
+            image_base64: IS_CLIENT_MODE ? undefined : lastShotImage, // пример для обучения; у покупателей не собираем
+            picked: true,
             add_id: newAddId(),
             sig: scanSig,
             user_id: userId || "guest",
@@ -1399,6 +1404,8 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_confirm_row",
+            image_base64: lastShotImage,
+            picked: shotPicked,
             add_id: newAddId(),
             sig: scanSig,
             row_num: rowNum,
@@ -1433,6 +1440,8 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "live_scan_create_new",
+            image_base64: lastShotImage,
+            picked: shotPicked,
             add_id: newAddId(),
             sig: scanSig,
             user_id: userId,
