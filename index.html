@@ -154,6 +154,33 @@
     #bgBtn.active {
       background: #30d158;
     }
+    #trainBtn {
+      position: absolute; top: 60px; left: 10px; z-index: 5; flex: none; width: 40px; height: 40px; padding: 0;
+      border-radius: 50%; background: rgba(0, 0, 0, 0.55); font-size: 19px;
+    }
+    #trainBtn.active { background: #bf5af2; }
+    body.train .reticle { border-color: #bf5af2; }
+    body.train .badge { z-index: 4; }
+    .tr-title { font-weight: 800; font-size: 16px; color: #da8fff; }
+    .tr-note { font-size: 13px; color: #aeaeb2; line-height: 1.35; }
+    .tr-err { font-size: 14px; color: #ff453a; }
+    .tr-err:empty { display: none; }
+    .tr-input { width: 100%; font-size: 22px; font-weight: 700; padding: 11px 12px; border-radius: 10px; border: 1px solid #636366; background: #1c1c1e; color: #fff; }
+    .tr-row { display: flex; gap: 12px; align-items: center; }
+    .tr-row img { width: 76px; height: 76px; border-radius: 10px; flex: none; object-fit: cover; background: #1c1c1e; }
+    .tr-count { font-size: 24px; font-weight: 800; }
+    .tr-count small { font-size: 14px; color: #aeaeb2; font-weight: 400; }
+    .tr-go { background: #bf5af2; color: #fff; }
+    .tr-pick { flex: none; width: 100%; text-align: left; background: #3a3a3c; color: #fff; padding: 11px 12px; font-size: 14px; border-radius: 10px; font-weight: 400; }
+    .tr-pick b { color: #ffd60a; font-size: 16px; }
+    .tr-color { flex: none; width: 100%; background: #3a3a3c; color: #fff; padding: 11px 12px; font-size: 16px; border-radius: 10px; text-align: left; border: 1px solid #bf5af2; }
+    .tr-color small { float: right; color: #da8fff; font-size: 14px; line-height: 1.4; }
+    .tr-color.none { font-weight: 400; color: #d1d1d6; }
+    .tr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .tr-grid button { background: #48484a; color: #fff; padding: 11px 8px; font-size: 14px; border-radius: 10px; line-height: 1.25; }
+    .tr-grid button.on { outline: 2px solid #bf5af2; }
+    .tr-grid small { display: block; font-weight: 400; font-size: 12px; color: #d1d1d6; }
+    .tr-grid .wide { grid-column: 1 / -1; background: transparent; border: 1px solid #636366; }
     .ci { background: #3a3a3c; border-radius: 10px; padding: 10px; margin-top: 6px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
     .ci-price { font-size: 17px; font-weight: 800; color: #ffd60a; }
     .ci-row { display: flex; align-items: center; gap: 10px; }
@@ -189,6 +216,7 @@
     <span class="badge" id="modeBadge">Гибридный режим склада <span id="remoteMark" style="display:none;" title="Пульт в чате бота включён">💻</span></span>
     <button id="bgBtn" title="Запомнить пустой фон">🎯</button>
     <button id="soundBtn" title="Звук">🔊</button>
+    <button id="trainBtn" title="Съёмка для обучения" style="display:none;">🎓</button>
     <video id="video" autoplay playsinline muted></video>
     <div class="reticle" id="reticle"></div>
   </div>
@@ -200,7 +228,7 @@
 
     <button id="cartBar" style="display:none;" onclick="openCartInChat()"></button>
 
-    <div class="controls">
+    <div class="controls" id="controls">
       <button id="scanBtn">📷 Распознать</button>
       <button id="autoBtn">🔄 Гибрид: ВЫКЛ</button>
     </div>
@@ -591,7 +619,7 @@
       isHybridActive = false;
       wasAutoPaused = false;
       stopWatching();
-      setAutoState("🔄 Гибрид: ВЫКЛ", "");
+      setAutoState(trainOpen ? "🔄 Авто: ВЫКЛ" : "🔄 Гибрид: ВЫКЛ", "");
     }
 
     // Следим за прицелом всё время, пока включён гибрид, — и во время распознавания, и во время выбора варианта:
@@ -630,7 +658,7 @@
         return;
       }
       if (samePart) {
-        setAutoState("👀 Жду смену детали", "waiting");
+        setAutoState(trainOpen ? "👀 Поверните деталь" : "👀 Жду смену детали", "waiting");
         return;
       }
 
@@ -652,7 +680,7 @@
         || isDifferentScene(lastFrame, f, emptySeen >= EMPTY_SHORT ? 0 : MAX_SHIFT);
       if (!isNewPart) {
         emptySeen = 0;
-        setAutoState("👀 Жду смену детали", "waiting");
+        setAutoState(trainOpen ? "👀 Поверните деталь" : "👀 Жду смену детали", "waiting");
         return;
       }
       scanFrame(false, bestShot && bestShot.url);
@@ -990,6 +1018,7 @@
     async function scanFrame(isManual = false, readyImage = null) {
       if (isScanning) return;
       if (!isManual && wasAutoPaused) return;
+      if (trainOpen) return trainShoot(readyImage); // 🎓 в этом режиме склад не трогаем
 
       const base64Image = readyImage || captureCenterCrop();
       if (!base64Image) return;
@@ -1209,6 +1238,10 @@
       }
     }
 
+    function showRemoteMark() { // в режиме 🎓 значка на экране нет
+      const m = document.getElementById("remoteMark");
+      if (m && remoteOn) m.style.display = "";
+    }
     async function remoteLoop() {
       if (IS_CLIENT_MODE) return;
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1223,7 +1256,7 @@
           if (r.remote !== "on") return; // старый бот или нет доступа — работаем как раньше
           fails = 0;
           remoteOn = true;
-          document.getElementById("remoteMark").style.display = "";
+          showRemoteMark();
           for (const ev of r.events || []) {
             remoteSince = Math.max(remoteSince, Number(ev.id) || 0);
             handleRemoteEvent(ev);
@@ -1497,6 +1530,218 @@
       }
     }
 
+    // ===== 🎓 Съёмка для обучения своей распознавалки: номер задаёт человек, склад не меняется =====
+    // trainOpen — режим открыт (в том числе пока вводят номер), trainPart — деталь выбрана, можно снимать
+    const trainBtn = document.getElementById("trainBtn");
+    const TRAIN_GOAL = 30;
+    let trainOpen = false;
+    let trainPart = null;      // { num, name, count, limit, colors: [{ name, stock, count }], color }
+    let trainPicking = false;  // открыт список цветов — не снимаем
+    let trainLast = null;      // последний снимок: { id, url }
+    let trainMade = 0;         // снято за этот заход
+    const plainBadge = modeBadge.innerHTML;
+    if (!IS_CLIENT_MODE) trainBtn.style.display = "";
+
+    async function trainCall(action, extra) {
+      const res = await fetch(EDGE_FUNCTION_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, user_id: userId, sig: scanSig, ...extra })
+      });
+      const data = await res.json().catch(() => ({}));
+      // Старая версия бота такого запроса не знает и отвечает без success
+      return typeof data.success === "boolean" ? data : { success: false, error: "Бот ещё не умеет этот режим: поставьте новую версию EDGE" };
+    }
+
+    function trainForm(error = "", value = "", variants = []) {
+      stopHybridMode();
+      trainPart = null;
+      trainPicking = false;
+      modeBadge.textContent = "🎓 Обучение · склад не меняется";
+      modeBadge.style.cssText = "background:#bf5af2;color:#fff;";
+      document.getElementById("controls").style.display = "none";
+      resultCard.innerHTML = `
+        <div class="tr-title">🎓 Съёмка для обучения</div>
+        ${variants.length ? `<div class="tr-note">Таких деталей несколько. Какая у вас?</div>
+          ${variants.map((v) => `<button class="tr-pick" data-num="${esc(v.num)}"><b>${esc(v.num)}</b><br>${esc(v.name)}</button>`).join("")}` : `
+        <div class="tr-note">Введите номер. Все снимки будут подписаны этой деталью. На склад ничего не добавится.</div>
+        <input class="tr-input" id="trainNum" placeholder="3660" value="${esc(value)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">`}
+        <div class="tr-err">${esc(error)}</div>
+        <div class="two">
+          <button class="btn-gray" id="trainBack">${variants.length ? "← Другой номер" : "Выйти"}</button>
+          ${variants.length ? "" : `<button class="tr-go" id="trainGo">Начать</button>`}
+        </div>`;
+      const input = document.getElementById("trainNum");
+      document.getElementById("trainBack").onclick = () => variants.length ? trainForm("", value) : trainExit();
+      resultCard.querySelectorAll(".tr-pick").forEach((b) => { b.onclick = () => trainStart(b.dataset.num, true); });
+      if (!input) return;
+      const go = () => trainStart(input.value, false);
+      document.getElementById("trainGo").onclick = go;
+      input.onkeydown = (e) => { if (e.key === "Enter") { input.blur(); go(); } };
+      input.focus();
+    }
+
+    async function trainStart(value, exact) {
+      const num = String(value || "").trim().toLowerCase();
+      if (!num || isScanning) return;
+      isScanning = true;
+      resultCard.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      let data;
+      try { data = await trainCall("live_scan_train_start", { part_number: num, exact }); }
+      catch (e) { data = { success: false, error: "Нет связи, попробуйте ещё раз" }; }
+      isScanning = false;
+      if (!trainOpen) return;
+      if (!data.success) { playSound("error"); return trainForm(data.error || "Не получилось", num); }
+      if (data.variants) return trainForm("", num, data.variants);
+      trainPart = { num: data.num, name: data.name, count: Number(data.count) || 0, limit: Number(data.limit) || 150,
+        colors: Array.isArray(data.colors) ? data.colors : [], color: "" };
+      trainLast = null;
+      trainMade = 0;
+      scanBtn.textContent = "📸 Снять";
+      setAutoState("🔄 Авто: ВЫКЛ", "");
+      if (trainPart.colors.length) trainColors(); else trainSetColor("");
+    }
+
+    // Цвет — один на пачку: выбрали Black, сняли чёрные, переключили
+    function trainColors() {
+      if (isScanning || !trainPart) return;
+      const p = trainPart, auto = isHybridActive;
+      stopHybridMode();
+      trainPicking = true;
+      document.getElementById("controls").style.display = "none";
+      const btn = (c, i) => `<button data-i="${i}" class="${c.name === p.color ? "on" : ""}">${esc(c.name)}${shadeLabel(c.name)}<small>${[c.stock > 0 ? "есть на складе" : "", c.count ? `снято ${c.count}` : ""].filter(Boolean).join(" · ")}</small></button>`;
+      resultCard.innerHTML = `
+        <div><b style="color:#ffd60a;">${esc(p.num)}</b> — <b>какой цвет снимаем?</b></div>
+        <div class="tr-grid">
+          <button class="wide" data-i="-1">Не указывать, снимаю вперемешку</button>
+          ${p.colors.map(btn).join("")}
+        </div>`;
+      resultCard.scrollTop = 0;
+      resultCard.querySelectorAll("[data-i]").forEach((b) => { b.onclick = () => trainSetColor((p.colors[b.dataset.i] || {}).name || "", auto); });
+    }
+
+    function trainSetColor(color, auto = false) {
+      trainPart.color = color;
+      trainPicking = false;
+      modeBadge.textContent = color ? `🎓 ${trainPart.num} · ${color}` : `🎓 ${trainPart.num} · склад не меняется`;
+      document.getElementById("controls").style.display = "";
+      if (auto) { // прежняя деталь ещё в прицеле: под новым цветом её не снимаем, ждём следующую
+        isHybridActive = true;
+        setAutoState("👀 Жду новый цвет", "waiting");
+        startWatching();
+      }
+      drawTrain();
+    }
+
+    function trainCounts(data) {
+      trainPart.count = Number(data.count) || 0;
+      if (Array.isArray(data.colors)) trainPart.colors.forEach((c) => { c.count = (data.colors.find((x) => x.name === c.name) || {}).count || 0; });
+    }
+
+    function drawTrain(error = "") {
+      if (!trainPart) return;
+      const p = trainPart, full = p.count >= p.limit;
+      const text = full ? "Этой детали достаточно, переходите к другой."
+        : p.count >= TRAIN_GOAL ? "Для учёбы уже хватает. Можно взять другую деталь."
+        : "Поворачивайте деталь: шипами вверх, вниз, набок, торцом.";
+      const mine = p.colors.find((c) => c.name === p.color);
+      resultCard.innerHTML = `
+        <div class="tr-row">
+          ${trainLast ? `<img src="${trainLast.url}" alt="Последний снимок">` : ""}
+          <div>
+            <div class="part-num">${esc(p.num)}</div>
+            <div class="tr-note">${esc(p.name)}</div>
+            <div class="tr-count">${p.count} <small>из ${TRAIN_GOAL}${trainMade ? ` · сейчас снято ${trainMade}` : ""}</small></div>
+          </div>
+        </div>
+        ${p.colors.length ? `<button class="tr-color ${p.color ? "" : "none"}" id="trainColor">🎨 ${p.color ? esc(p.color) + shadeLabel(p.color) : "Цвет не указан"}<small>${mine && mine.count ? `снято ${mine.count} · ` : ""}сменить</small></button>` : ""}
+        <div class="tr-err">${esc(error)}</div>
+        <div class="tr-note">${text}</div>
+        <div class="two">
+          ${trainLast ? `<button class="btn-gray" id="trainUndo">↩️ Удалить</button>` : ""}
+          <button class="btn-gray" id="trainNext">Другая деталь</button>
+          <button class="btn-gray" id="trainEnd">Выйти</button>
+        </div>`;
+      if (p.colors.length) document.getElementById("trainColor").onclick = trainColors;
+      document.getElementById("trainNext").onclick = () => { if (!isScanning) trainForm(); };
+      document.getElementById("trainEnd").onclick = () => { if (!isScanning) trainExit(); };
+      if (trainLast) document.getElementById("trainUndo").onclick = trainUndo;
+    }
+
+    async function trainShoot(readyImage) {
+      if (isScanning || !trainPart || trainPicking) return;
+      if (trainPart.count >= trainPart.limit) { stopHybridMode(); return drawTrain(); }
+      const url = readyImage || captureCenterCrop();
+      if (!url) return;
+      const id = newAddId();
+      isScanning = true;
+      // Следующий автоснимок — когда деталь повернут или заменят
+      lastFrame = getWatchFrame();
+      bestShot = null;
+      stillTicks = emptyTicks = emptySeen = 0;
+      if (isHybridActive) setAutoState("🔄 Авто: ВКЛ", "active");
+      playSound("shutter");
+      scanBtn.disabled = true;
+      let error = "";
+      try {
+        const data = await trainCall("live_scan_train_shot", { part_number: trainPart.num, color_name: trainPart.color, add_id: id, image_base64: url });
+        if (data.success) {
+          trainCounts(data);
+          trainMade++;
+          trainLast = { id, url };
+          playSound(trainPart.count === TRAIN_GOAL ? "created" : "info");
+        } else error = data.error || "Снимок не сохранился";
+      } catch (e) { error = "Нет связи, снимок не сохранился"; }
+      isScanning = false;
+      scanBtn.disabled = false;
+      if (error) { playSound("error"); stopHybridMode(); }
+      drawTrain(error);
+    }
+
+    async function trainUndo() {
+      if (isScanning || !trainLast) return;
+      isScanning = true;
+      this.disabled = true;
+      let error = "";
+      try {
+        const data = await trainCall("live_scan_train_undo", { part_number: trainPart.num, add_id: trainLast.id });
+        if (data.success) {
+          trainCounts(data);
+          trainMade = Math.max(0, trainMade - 1);
+          trainLast = null;
+          playSound("undo");
+        } else error = data.error || "Не удалилось";
+      } catch (e) { error = "Нет связи, снимок не удалён"; }
+      isScanning = false;
+      drawTrain(error);
+    }
+
+    function trainExit() {
+      trainOpen = trainPicking = false;
+      trainPart = trainLast = null;
+      stopHybridMode();
+      lastFrame = emptyFrame = null;
+      document.body.classList.remove("train");
+      trainBtn.classList.remove("active");
+      modeBadge.style.cssText = "";
+      modeBadge.innerHTML = plainBadge;
+      showRemoteMark();
+      document.getElementById("controls").style.display = "";
+      scanBtn.textContent = "📷 Распознать";
+      resultCard.innerHTML = `<div class="status-text">Обычный режим: детали снова добавляются на склад.</div>`;
+    }
+
+    trainBtn.addEventListener("click", () => {
+      if (isScanning) return;
+      if (trainOpen) return trainExit();
+      remoteClose();
+      trainOpen = true;
+      lastFrame = emptyFrame = null;
+      document.body.classList.add("train");
+      trainBtn.classList.add("active");
+      trainForm();
+    });
+
     // Ручной спуск работает мгновенно даже при включённом гибридном режиме
     scanBtn.addEventListener("click", () => {
       wasAutoPaused = false;
@@ -1533,6 +1778,7 @@
       emptyFrame = null;
       emptySeen = EMPTY_LONG;
       bgBtn.classList.add("active");
+      if (trainOpen) return trainPart && !trainPicking ? drawTrain() : undefined;
       resultCard.innerHTML = `<div class="status-text">🎯 Фон запомнен. Кладите детали. Если в прицеле была деталь — уберите её и нажмите 🎯 ещё раз.</div>`;
     });
 
